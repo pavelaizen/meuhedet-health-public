@@ -1,9 +1,11 @@
-import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
+import { Client, InMemoryTransport, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { afterEach, expect, it, vi } from "vitest";
 import type { MeuhedetSession } from "@meuhedet/core";
 import { createMeuhedetMcpServer } from "../src/tools";
+import { createMeuhedetHttpMcp } from "../src/http";
 import type { LoginDetails } from "../src/sign-in";
 import { Script } from "node:vm";
+import { signInComponent } from "../src/sign-in-component";
 
 const connections: Array<{ client: Client; server: ReturnType<typeof createMeuhedetMcpServer> }> = [];
 afterEach(async () => { for (const { client, server } of connections.splice(0)) { await client.close(); await server.close(); } });
@@ -46,6 +48,44 @@ it("exposes a native UI resource and keeps credential submission tools app-only"
   expect(html).toContain("tools/call");
   expect(() => new Script(html.match(/<script>([\s\S]*)<\/script>/)![1])).not.toThrow();
   expect(html).not.toMatch(/fetch\(|XMLHttpRequest|localStorage|sessionStorage/);
+});
+
+it.each(["otp", "complete"] as const)("checks whether the OTP was processed after a host error (%s)", async recoveredState => {
+  type Request = { id?: number; method: string; params?: { arguments?: { action: string; code?: string } } };
+  const handlers = new Map<string, (event: { preventDefault(): void; isTrusted: boolean }) => Promise<void>>();
+  const elements = new Map<string, { hidden: boolean; textContent: string; disabled: boolean }>();
+  const getElementById = (id: string) => {
+    if (!elements.has(id)) elements.set(id, {
+      hidden: false, textContent: "", disabled: false,
+      ...{ addEventListener: (name: string, fn: never) => handlers.set(id + ":" + name, fn),
+        reset() {}, replaceChildren() {}, focus() {} },
+    });
+    return elements.get(id)!;
+  };
+  let receive: (event: object) => void = () => {};
+  const requests: Request[] = [];
+  const parent = { postMessage(request: Request) {
+    requests.push(request);
+    if (!request.id) return;
+    const action = request.params?.arguments?.action;
+    const reply = action === "otp" ? { error: { code: -32000, message: "untrusted detail with 123456" } } :
+      { result: { structuredContent: { state: recoveredState }, _meta: { flowId: "test-capability" } } };
+    queueMicrotask(() => receive({ source: parent, origin: "https://chatgpt.com", data: { jsonrpc: "2.0", id: request.id, ...reply } }));
+  } };
+  new Script(signInComponent.match(/<script>([\s\S]*)<\/script>/)![1]).runInNewContext({
+      window: { parent, addEventListener: (_name: string, fn: typeof receive) => { receive = fn; } },
+      document: { getElementById },
+      FormData: class { *[Symbol.iterator]() { yield ["code", "123456"]; } },
+      ResizeObserver: class { observe() {} }, setTimeout, clearTimeout,
+  });
+  receive({ source: parent, origin: "https://chatgpt.com", data: { jsonrpc: "2.0", method: "ui/notifications/tool-result",
+    params: { structuredContent: { state: "otp" }, _meta: { flowId: "test-capability" } } } });
+  await handlers.get("form:submit")!({ preventDefault() {}, isTrusted: true });
+  expect(requests.flatMap(req => req.params?.arguments?.action ?? [])).toEqual(["otp", "state"]);
+  expect(getElementById("form").hidden).toBe(recoveredState === "complete");
+  expect(getElementById("message").textContent).not.toContain("123456");
+  if (recoveredState === "otp") expect(getElementById("message").textContent).toContain("-32000");
+  else expect(getElementById("title").textContent).toBe("Your account is connected");
 });
 
 it("keeps the flow capability out of model-facing output and never echoes credentials", async () => {
@@ -129,4 +169,63 @@ it("forgets saved details and requires new credentials before requesting SMS", a
   expect(f.profileDelete).toHaveBeenCalledOnce();
   expect((await f.action(started._meta?.flowId, "saved")).isError).toBe(true);
   expect(f.auth.beginLogin).not.toHaveBeenCalled();
+});
+
+it("renews a saved profile across HTTP requests with a conversation-bound hidden capability", async () => {
+  const details = { username: "123456789", mobilePhoneNumber: "0521234567" };
+  const session = { provider: "meuhedet", version: 1, authenticatedAt: "2026-01-01", cookies: {} } as unknown as MeuhedetSession;
+  const save = vi.fn(async () => {});
+  const beginLogin = vi.fn(async () => ({ id: "demo-challenge" }));
+  const completeLogin = vi.fn(async () => session);
+  const http = createMeuhedetHttpMcp({ inChatSignIn: true,
+    store: { load: async () => null, save, delete: async () => {} },
+    profileStore: { load: async () => details, save: async () => {}, delete: async () => {} },
+    createAuth: () => ({ beginLogin, completeLogin, cancelLogin: async () => {} }),
+  });
+  let chat = "demo-chat", identity = "demo-user";
+  const transport = new StreamableHTTPClientTransport(new URL("http://localhost/mcp"), {
+    fetch: async (input, init) => {
+      const request = new Request(input, init);
+      if (request.method !== "POST") return http.handler.fetch(request);
+      const body = await request.json();
+      if (body.method === "tools/call" && identity) body.params._meta = {
+        ...body.params._meta, "openai/subject": identity, "openai/organization": "demo-org", "openai/session": chat,
+      };
+      return http.handler.fetch(new Request(request.url, { method: request.method, headers: request.headers, body: JSON.stringify(body) }));
+    },
+  });
+  const client = new Client({ name: "sign-in-test", version: "1" }, { versionNegotiation: { mode: { pin: "2026-07-28" } } });
+  try {
+    await client.connect(transport);
+    const { tools } = await client.listTools();
+    expect(tools.find(tool => tool.name === "meuhedet_sign_in")?.annotations?.readOnlyHint).toBe(true);
+    expect(tools.find(tool => tool.name === "meuhedet_sign_in_action")?._meta?.ui).toEqual({ visibility: ["app"] });
+    const start = () => client.callTool({ name: "meuhedet_sign_in", arguments: {} });
+    const started = await start();
+    const flowId = started._meta?.flowId;
+    expect(started._meta).toMatchObject({ hasSavedDetails: true, savedProfileOnly: true });
+    expect(JSON.stringify(started)).not.toContain(details.mobilePhoneNumber);
+    expect(beginLogin).not.toHaveBeenCalled();
+    const action = (action: string, fields = {}) => client.callTool({ name: "meuhedet_sign_in_action", arguments: { flowId, action, ...fields } });
+    expect((await action("credentials", details)).isError).toBe(true);
+    expect((await action("forget")).isError).toBe(true);
+    chat = "other-chat";
+    const busy = await start();
+    expect(busy.isError).toBe(true);
+    expect(busy._meta?.flowId).toBeUndefined();
+    expect((await action("saved")).isError).toBe(true);
+    chat = "demo-chat";
+    expect((await action("saved")).structuredContent).toEqual({ state: "otp" });
+    identity = "";
+    expect((await action("otp", { code: "123456" })).isError).toBe(true);
+    identity = "other-user";
+    expect((await action("otp", { code: "123456" })).isError).toBe(true);
+    expect(save).not.toHaveBeenCalled();
+    identity = "demo-user";
+    expect((await action("otp", { code: "123456" })).structuredContent).toEqual({ state: "complete" });
+    await action("otp", { code: "123456" });
+    expect(beginLogin).toHaveBeenCalledExactlyOnceWith(details);
+    expect(completeLogin).toHaveBeenCalledExactlyOnceWith("demo-challenge", "123456");
+    expect(save).toHaveBeenCalledExactlyOnceWith(session);
+  } finally { await client.close(); http.close(); }
 });
