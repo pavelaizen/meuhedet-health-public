@@ -1,0 +1,25 @@
+name: meuhedet-health
+services:
+  meuhedet:
+    image: ${MEUHEDET_IMAGE:?Set the locally built image in .env}
+    pull_policy: never
+    command: [mcp, --read-only]
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    mem_limit: 256m
+    cpus: 1
+    logging:
+      driver: none
+    environment:
+      MEUHEDET_CONFIG_DIR: /state
+      MEUHEDET_ENABLE_BOOKING: "0"
+      MEUHEDET_SESSION_KEEPALIVE: ${MEUHEDET_SESSION_KEEPALIVE:-0}
+    volumes:
+      - type: bind
+        source: ./state
+        target: /state
+        bind:
+          create_host_path: false

@@ -1,0 +1,16 @@
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!tsdown.config.ts
+!vitest.config.ts
+!packages/
+!packages/*/
+!packages/*/package.json
+!packages/*/src/
+!packages/*/src/**
+!packages/*/test/
+!packages/*/test/**
+!deploy/
+!deploy/mini/
+!deploy/mini/Dockerfile

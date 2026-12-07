@@ -1,0 +1,267 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { acceptedContent, inputRequired, inputResponse, type CallToolResult, type McpServer, type ServerContext } from "@modelcontextprotocol/server";
+import * as z from "zod/v4";
+import { MeuhedetAppointmentClient, MeuhedetError, ReauthenticationRequired, UpstreamError, scheduledProviderIdPattern,
+  type AppointmentChoice, type BookingOutcome, type CancellationChoice, type CancellationOutcome, type MeuhedetSession,
+  type PreparedBooking, type PreparedCancellation, type PreparedReschedule, type RescheduleChoice, type RescheduleOutcome } from "@meuhedet/core";
+import type { AppointmentToolsOptions } from "./appointment-tools";
+import type { BookingJournal } from "./booking-journal";
+import { appointmentCard } from "./appointment-card";
+
+const approvalSchema = z.object({ approve: z.boolean() }).strict();
+const providerId = z.string().regex(scheduledProviderIdPattern);
+const time = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/);
+interface PreparedChange<Choice> { choice: Choice; claimKey: string; review: object; }
+interface Proposal<Prepared> {
+  prepared: Prepared;
+  authenticatedAt: string;
+  expiresAt: number;
+  scope: string;
+  confirmation?: string;
+  cardToken?: string;
+}
+export type RescheduleProposals = Map<string, Proposal<PreparedReschedule>>;
+export type CancellationProposals = Map<string, Proposal<PreparedCancellation>>;
+export type BookingProposals = Map<string, Proposal<PreparedBooking>>;
+type Outcome = RescheduleOutcome | CancellationOutcome | BookingOutcome;
+interface ChangeClient<Choice, Prepared> {
+  prepare(choice: Choice): Promise<Prepared>;
+  submit(prepared: Prepared, signal: AbortSignal): Promise<Outcome>;
+  exportSession(): Promise<MeuhedetSession>;
+}
+interface Change<Choice, Prepared extends PreparedChange<Choice>> {
+  name: "reschedule" | "cancellation" | "appointment";
+  enableExecution: boolean;
+  proposals: Map<string, Proposal<Prepared>>;
+  schema: z.ZodType<Choice>;
+  prepareDescription: string;
+  executeDescription: string;
+  approvalLabel: string;
+  connect(session: MeuhedetSession): ChangeClient<Choice, Prepared>;
+  message(prepared: Prepared): string;
+}
+const output = (value: Record<string, unknown>): CallToolResult => ({
+  content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value,
+});
+
+function supportsForm(server: McpServer): boolean {
+  const elicitation = server.server.getClientCapabilities()?.elicitation;
+  return !!elicitation && (!!elicitation.form || Object.keys(elicitation).length === 0);
+}
+
+function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
+  server: McpServer, options: AppointmentToolsOptions, journal: BookingJournal, change: Change<Choice, Prepared>,
+) {
+  const { name, proposals, enableExecution } = change;
+  const upper = name === "appointment" ? "BOOKING" : name.toUpperCase();
+  const approvalKey = name === "appointment" ? "bookingApproval" : name + "Approval";
+  const now = options.now ?? Date.now;
+  const card = enableExecution && (options.appointmentCards === true || name === "reschedule" && options.rescheduleCard === true)
+    ? appointmentCard(name) : undefined;
+  if (card) {
+    const mimeType = "text/html;profile=mcp-app";
+    server.registerResource("meuhedet-" + name + "-card", card.uri, { mimeType }, async () => ({
+      contents: [{ uri: card.uri, mimeType, text: card.markup,
+        _meta: { ui: { prefersBorder: true, csp: { connectDomains: [], resourceDomains: [] } } } }],
+    }));
+  }
+  async function safe<T>(work: () => Promise<T>): Promise<T | CallToolResult> {
+    try { return await work(); }
+    catch (error) {
+      if (error instanceof ReauthenticationRequired) {
+        proposals.clear();
+        await options.expireSession?.();
+      }
+      return { ...output({ error: { code: error instanceof MeuhedetError ? error.code : upper + "_FAILED" } }), isError: true };
+    }
+  }
+  async function connected() {
+    const session = await options.store.load();
+    if (!session) throw new ReauthenticationRequired();
+    return { session, client: change.connect(session) };
+  }
+  function active(proposalId: string, ctx: ServerContext) {
+    const proposal = proposals.get(proposalId);
+    if (!proposal) throw new UpstreamError(upper + "_PROPOSAL_UNKNOWN");
+    if (now() >= proposal.expiresAt) {
+      proposals.delete(proposalId);
+      throw new UpstreamError(upper + "_PROPOSAL_EXPIRED");
+    }
+    if (proposal.scope !== options.approvalScope(ctx))
+      throw new UpstreamError(upper + "_APPROVAL_SCOPE_MISMATCH");
+    return proposal;
+  }
+
+  server.registerTool("meuhedet_prepare_" + name, {
+    description: change.prepareDescription + (card ? " If the result has confirmationMode=card, tell the user to use the confirmation button on the card. Wait for their interaction." : ""),
+    inputSchema: change.schema,
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    ...(card ? { _meta: { ui: { resourceUri: card.uri }, "openai/outputTemplate": card.uri } } : {}),
+  }, (choice, ctx) => safe(() => options.serialize(async () => {
+    const scope = options.approvalScope(ctx);
+    if (enableExecution && !scope) throw new UpstreamError(upper + "_APPROVAL_SCOPE_UNAVAILABLE");
+    for (const [id, proposal] of proposals) if (now() >= proposal.expiresAt) proposals.delete(id);
+    if (proposals.size >= 50) throw new UpstreamError("TOO_MANY_" + upper + "_PROPOSALS");
+    const { session, client } = await connected();
+    const prepared = await client.prepare(choice);
+    await options.store.save(await client.exportSession());
+    if (!enableExecution)
+      return output({ review: prepared.review, executionEnabled: false, appointmentChanged: false });
+    const state = await journal.status(prepared.claimKey);
+    if (state) return output({ state, blocked: true, instruction: "Read the full appointment calendar. A prior attempt cannot be retried automatically." });
+    const proposalId = randomUUID();
+    const expiresAt = now() + 300_000;
+    const cardToken = card && !supportsForm(server) ? randomBytes(32).toString("base64url") : undefined;
+    proposals.set(proposalId, { prepared, authenticatedAt: session.authenticatedAt, expiresAt, scope: scope!, cardToken });
+    const result = output({ proposalId, review: prepared.review, expiresAt: new Date(expiresAt).toISOString(),
+      appointmentChanged: false, ...(cardToken ? { confirmationMode: "card" } : {}) });
+    return card && cardToken ? { ...result, _meta: { [card.tokenKey]: cardToken } } : result;
+  })));
+
+  if (!enableExecution) return;
+  function submitApproved(proposal: Proposal<Prepared>, ctx: ServerContext) {
+    return options.serialize(async () => {
+      const signal = ctx.mcpReq.signal;
+      const { session, client } = await connected();
+      if (session.authenticatedAt !== proposal.authenticatedAt)
+        throw new UpstreamError(upper + "_ACCOUNT_CHANGED");
+      const fresh = await client.prepare(proposal.prepared.choice);
+      if (JSON.stringify(fresh) !== JSON.stringify(proposal.prepared))
+        throw new UpstreamError(upper + "_PROPOSAL_CHANGED");
+      await options.store.save(await client.exportSession());
+      if (signal.aborted) throw new UpstreamError(name === "cancellation" ? "CANCELLATION_ABORTED" : "RESCHEDULE_CANCELLED");
+      if (now() >= proposal.expiresAt) throw new UpstreamError(upper + "_PROPOSAL_EXPIRED");
+      if (!await journal.claim(fresh.claimKey)) return output({ state: await journal.status(fresh.claimKey), replayBlocked: true });
+      let outcome: Outcome = "outcome_uncertain";
+      try {
+        outcome = await client.submit(fresh, signal);
+        await options.store.save(await client.exportSession());
+        await journal.settle(fresh.claimKey, outcome);
+      } catch {
+        outcome = "outcome_uncertain";
+      }
+      return output(outcome === "rescheduled" || outcome === "cancelled" || outcome === "booked" ? { state: outcome, review: fresh.review } : {
+        state: outcome, instruction: "Read the appointment calendar. Do not automatically repeat this attempt.",
+      });
+    });
+  }
+
+  const writeAnnotations = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true };
+  server.registerTool("meuhedet_execute_" + name, {
+    description: change.executeDescription,
+    inputSchema: z.object({ proposalId: z.uuid() }).strict(),
+    annotations: writeAnnotations,
+  }, ({ proposalId }, ctx) => safe(async () => {
+    const proposal = active(proposalId, ctx);
+    if (proposal.cardToken) return output({ state: "card_confirmation_required", appointmentChanged: false,
+      instruction: "Ask the user to press the button in their Meuhedet confirmation card." });
+    if (!supportsForm(server)) throw new UpstreamError(upper + "_APPROVAL_UNAVAILABLE");
+    const responses = ctx.mcpReq.inputResponses;
+    if (inputResponse(responses, approvalKey).kind === "missing") {
+      const nonce = randomUUID();
+      proposal.confirmation = nonce;
+      return inputRequired({
+        requestState: await options.mintApproval(proposalId, nonce, ctx),
+        inputRequests: { [approvalKey]: inputRequired.elicit({ mode: "form", message: change.message(proposal.prepared),
+          requestedSchema: { type: "object", properties: { approve: { type: "boolean", title: change.approvalLabel } }, required: ["approve"] },
+        }) },
+      });
+    }
+    const state = ctx.mcpReq.requestState<{ proposalId: string; nonce: string }>();
+    if (!proposal.confirmation || state?.proposalId !== proposalId || state.nonce !== proposal.confirmation)
+      throw new UpstreamError(upper + "_APPROVAL_INVALID");
+    proposals.delete(proposalId);
+    if (acceptedContent(responses, approvalKey, approvalSchema)?.approve !== true)
+      return output({ state: "not_approved", appointmentChanged: false });
+    return submitApproved(proposal, ctx);
+  }));
+  if (card) {
+    server.registerTool(card.tool, {
+      description: "Submit the exact prepared Meuhedet change from its card after the user presses the confirmation button.",
+      inputSchema: z.object({ proposalId: z.uuid(), approvalToken: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict(),
+      annotations: writeAnnotations, _meta: { ui: { visibility: ["app"] } },
+    }, ({ proposalId, approvalToken }, ctx) => safe(async () => {
+      const proposal = active(proposalId, ctx);
+      if (!proposal.cardToken || proposal.cardToken !== approvalToken)
+        throw new UpstreamError(upper + "_APPROVAL_INVALID");
+      proposals.delete(proposalId);
+      return submitApproved(proposal, ctx);
+    }));
+  }
+}
+
+export function registerRescheduleTools(server: McpServer, options: AppointmentToolsOptions, journal: BookingJournal) {
+  const enableExecution = options.allowReschedule === true;
+  const appointments = options.rescheduling ?? (session =>
+    new MeuhedetAppointmentClient({ session, allowReschedule: enableExecution, now: options.now }));
+  registerChange<RescheduleChoice, PreparedReschedule>(server, options, journal, {
+    name: "reschedule",
+    enableExecution,
+    proposals: options.rescheduleProposals,
+    schema: z.object({ providerId, currentTime: time, newTime: time }).strict(),
+    prepareDescription: "Check one existing in-person visit and a different future slot for the same doctor and clinic or the same laboratory. Use the providerId from future appointments (2_ doctor, 6_ laboratory) and exact ISO timestamps in Israel time. Prepares a review without holding or changing either slot.",
+    executeDescription: "Ask the MCP host for human confirmation of the exact prepared transfer. Only an accepted server-bound approval can send one update. Does not cancel or create an appointment separately.",
+    approvalLabel: "Подтверждаю этот перенос",
+    connect: session => {
+      const client = appointments(session);
+      return { prepare: choice => client.prepareReschedule(choice), submit: (prepared, signal) => client.submitReschedule(prepared, signal),
+        exportSession: () => client.exportSession() };
+    },
+    message: ({ review }) => {
+      const lines = ["Подтвердить перенос одного приёма Meuhedet? Время указано по Израилю.",
+        `${review.serviceKind === "laboratory" ? "Лаборатория" : "Врач"}: ${review.doctor}`, `Клиника: ${review.clinic}`,
+        `Текущий приём: ${review.currentTime}`, `Новое время: ${review.newTime} – ${review.endTime}`];
+      if (review.referralRequiredForFirstVisit) lines.push("На первый визит Meuhedet просит взять направление от лечащего врача.");
+      return lines.join("\n");
+    },
+  });
+}
+export function registerCancellationTools(server: McpServer, options: AppointmentToolsOptions, journal: BookingJournal) {
+  const appointments = options.cancellations ?? (session =>
+    new MeuhedetAppointmentClient({ session, allowCancellation: true, now: options.now }));
+  registerChange<CancellationChoice, PreparedCancellation>(server, options, journal, {
+    name: "cancellation",
+    enableExecution: true,
+    proposals: options.cancellationProposals,
+    schema: z.object({ providerId, currentTime: time }).strict(),
+    prepareDescription: "Check whether one existing in-person doctor or laboratory visit supports cancellation. Use the providerId and exact Israel timestamp from future appointments. No appointment is changed by this check.",
+    executeDescription: "Request human confirmation of the exact prepared cancellation. On approved input only, cancel that single appointment and verify the calendar. A new appointment will not be created.",
+    approvalLabel: "Подтверждаю отмену",
+    connect: session => {
+      const client = appointments(session);
+      return { prepare: choice => client.prepareCancellation(choice), submit: (prepared, signal) => client.submitCancellation(prepared, signal),
+        exportSession: () => client.exportSession() };
+    },
+    message: ({ review }) => ["Отменить приём Meuhedet? После отмены запись пропадёт из твоих приёмов.",
+      `${review.serviceKind === "laboratory" ? "Лаборатория" : "Врач"}: ${review.doctor}`,
+      `Клиника: ${review.clinic}`, `Дата и время по Израилю: ${review.currentTime}`].join("\n"),
+  });
+}
+
+export function registerBookingTools(server: McpServer, options: AppointmentToolsOptions, journal: BookingJournal) {
+  const appointments = options.bookings ?? (session =>
+    new MeuhedetAppointmentClient({ session, allowBooking: true, now: options.now }));
+  registerChange<AppointmentChoice, PreparedBooking>(server, options, journal, {
+    name: "appointment",
+    enableExecution: true,
+    proposals: options.bookingProposals,
+    schema: z.object({ providerId, date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), fromTime: time, toTime: time }).strict(),
+    prepareDescription: "Prepare a new in-person visit with a doctor or laboratory using the exact providerId, Israel date and times obtained from availability. No slot is held or booked.",
+    executeDescription: "Open the same-chat confirmation form for the prepared visit and exact slot. Only verified approval can book this appointment. The server checks the calendar after one request.",
+    approvalLabel: "Подтверждаю запись на этот приём",
+    connect: session => {
+      const client = appointments(session);
+      return { prepare: choice => client.prepareBooking(choice), submit: (prepared, signal) => client.submitBooking(prepared, signal),
+        exportSession: () => client.exportSession() };
+    },
+    message: ({ review }) => {
+      const details = ["Подтвердить новую очную запись в Meuhedet?",
+        `${review.serviceKind === "laboratory" ? "Лаборатория" : "Врач"}: ${review.doctor}`];
+      if (review.specialization) details.push(`Специальность: ${review.specialization}`);
+      details.push(`Клиника: ${review.clinic}`, `Дата и время по Израилю: ${review.fromTime} – ${review.toTime}`);
+      if (review.referralRequiredForFirstVisit) details.push("На первый визит Meuhedet просит взять направление от лечащего врача.");
+      if (review.preferClinicForMoles) details.push("Для консультации по родинкам Meuhedet рекомендует очный визит. Выбран очный приём.");
+      return details.join("\n");
+    },
+  });
+}

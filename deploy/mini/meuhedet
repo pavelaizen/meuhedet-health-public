@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+umask 077
+cd -- "$(dirname -- "$0")"
+
+case "$#:$*" in
+  1:mcp) set -- -T meuhedet mcp --read-only ;;
+  1:status|1:logout) set -- -T meuhedet "$1" ;;
+  1:login)
+    if ! [ -t 0 ] || ! [ -t 2 ]; then
+      printf '%s\n' 'Login needs a private interactive terminal.' >&2
+      exit 2
+    fi
+    set -- meuhedet login
+    ;;
+  *)
+    printf '%s\n' 'Usage: meuhedet {mcp|status|login|logout}' >&2
+    exit 2
+    ;;
+esac
+
+# Keep login, logout and cookie rotation serial across container processes.
+exec flock -n -E 75 ./.session.lock docker compose --env-file ./.env -f ./compose.yaml run --rm --no-deps "$@"

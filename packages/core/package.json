@@ -1,0 +1,17 @@
+{
+  "name": "@meuhedet/core",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Shared Meuhedet account client used by the CLI and MCP server.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "cheerio": "1.2.0",
+    "entities": "9.0.0",
+    "tough-cookie": "^6.1.0"
+  }
+}

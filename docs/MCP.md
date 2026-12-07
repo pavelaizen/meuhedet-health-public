@@ -1,0 +1,57 @@
+# MCP server
+
+## Read-only deployment mode
+
+Run `node dist/cli.js mcp --read-only` for session status, public doctor search, availability, upcoming appointments, lab results, visit referrals, prescription history, and online correspondence. The server does not register any sign-in or booking tools in this mode, even if `MEUHEDET_ENABLE_BOOKING=1`. Sign in separately through the private CLI. Use [the Linux launcher](../deploy/mini/README.md) to keep one process at a time on a session directory.
+
+The read-only catalog returns selected scalar fields and rejects unsupported response shapes. Its appointment tool reads the portal's future appointment list in the login member's context. It returns booked appointments as `Items` and includes the `providerId` when available for doctors (`2_`) and laboratories (`6_`), for checking other slots at the same location. Lab details include basic single-value and scale records from the ordinary test sections. Hidden lab items, clinical notes, special sections and attachments are omitted. The output remains personal health information. Use the official portal when you need a complete record.
+
+`meuhedet_visit_referrals` returns visible referral summaries with dates, doctors, types, and descriptions. It omits hidden rows, patient and document identifiers, and referral PDFs. `meuhedet_prescription_history` returns up to 30 prescription rows with dates, doctors, and medication names. For dosage or prescription documents, use the portal. `meuhedet_doctor_correspondence` reads requests and replies for the logged-in member, with separate `Items` and `Pending` collections. Its optional `limit` is applied per collection. Attachments, other members' threads, and direct file identifiers are omitted. A long text may be marked as omitted. The service reads the inbox and exposes no action to send, approve, or change a doctor's request.
+
+Before these reads, the portal's current member must match the login member. Referral and correspondence rows are also filtered against that member's identifier and type. This keeps delegated family access outside the read-only projections.
+
+## In-chat sign-in
+
+In a host that supports MCP Apps, call `meuhedet_sign_in` to display the native sign-in component inside the conversation. The user enters their ID, phone, and SMS code in the component. The app calls `meuhedet_sign_in_action`, which declares `_meta.ui.visibility: ["app"]`; the agent must never call this tool or supply credentials. A random flow capability is returned only in widget metadata, not model-facing content. The component uses no direct network requests, third-party assets, browser cookie exports, or browser storage. After successful authentication, the server saves the ID and phone number in `sign-in-profile.json` alongside the session, using the same owner-only file protection. Neither value is returned to the component or model. On later sign-ins, the user selects “Send SMS code” and enters only the new code. “Use different details” deletes the saved profile and restores the ID/phone form. SMS codes are never persisted; cancelling or failing the first sign-in does not save a profile. Session expiry does not erase the saved profile. This convenience currently applies to native MCP sign-in; browser and terminal sign-in do not save these details. The local MCP server uses the same `MeuhedetAuth` implementation and private session store as the browser sign-in flow.
+
+The server must be connected to the host before the component can render. Registering a resource in this repository alone does not display it in an existing chat. In hosts without MCP Apps, agents can use the local `login --browser` fallback.
+
+Native host rendering remains unverified; protocol tests use synthetic credentials and an in-memory MCP connection. The standalone browser login and dashboard lab read have completed a live authenticated run; this does not establish completeness or validate every API reader.
+
+## Setup
+
+Build the project from a local checkout, have the agent initiate local browser sign-in, then configure your MCP client to launch the built file:
+
+```sh
+npm install
+npm run build
+node dist/cli.js login --browser
+node dist/cli.js mcp
+```
+
+Example MCP configuration (replace the path with the absolute path to your checkout):
+
+```json
+{
+  "mcpServers": {
+    "meuhedet-health": {
+      "command": "node",
+      "args": ["/absolute/path/to/meuhedet-health/dist/cli.js", "mcp"]
+    }
+  }
+}
+```
+
+The stdio server uses the CLI's local session file and requires no network listener. The existing account readers include `meuhedet_session_status`, `meuhedet_lab_stickers`, `meuhedet_lab_results`, `meuhedet_lab_result`, `meuhedet_prescriptions`, `meuhedet_active_medicines`, `meuhedet_medicine_approvals`, `meuhedet_purchased_medicines`, `meuhedet_prescription_history`, `meuhedet_future_appointments`, `meuhedet_visit_approvals`, and `meuhedet_visit_referrals`.
+
+The private HTTP mode uses an owner-only Unix socket on the mini PC. It uses the same session store and supports separately enabled booking, rescheduling, and cancellation through a compatible chat host. See the [appointment workflow](APPOINTMENTS.md) for setup and confirmation requirements.
+
+`meuhedet_lab_results` requires `{ "fromDate": "YYYY-MM-DD", "toDate": "YYYY-MM-DD" }`, a valid date window with `fromDate` no later than `toDate`; backend boundary inclusion is unverified. `meuhedet_lab_result` requires `{ "labCode": "CODE", "stickerId": "ID", "date": "YYYYMMDD" }`; both identifiers must be numeric strings and the detail date should come from a sticker listing. These inputs are strictly validated, with no arbitrary path or URL argument. Results pass through the clinical privacy filter and a 128 KiB output cap. Reads are serialized so a refreshed session is saved before the next read.
+
+The reads use public-frontend-derived endpoint paths. Authenticated response behavior and completeness are unverified. Empty results do not prove absence of records. Review [privacy and authentication notes](AUTH.md) before sharing results with an assistant.
+
+## Doctor search and guarded booking
+
+The server additionally exposes `meuhedet_search_doctors`, `meuhedet_appointment_availability`, `meuhedet_prepare_appointment`, `meuhedet_execute_appointment` and `meuhedet_booking_status`. Search requires no session. Availability/preparation are read-only; execution is the only mutating tool and has explicit mutation annotations.
+
+Legacy stdio booking is disabled unless `MEUHEDET_ENABLE_BOOKING=1` is deliberately configured. A compatible host must present form elicitation through protocol 2026-07-28 or the SDK legacy adapter and return human approval of the exact proposal. Unsupported hosts fail closed. Local exclusive attempt markers prevent automatic replay across restarts, and response uncertainty never triggers a retry. See the [appointment workflow](APPOINTMENTS.md) for schemas, states, limitations, and private validation steps.
