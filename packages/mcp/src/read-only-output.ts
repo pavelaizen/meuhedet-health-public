@@ -1,4 +1,4 @@
-import { scheduledProviderIdPattern, UpstreamError, type AccountMemberId } from "@meuhedet/core";
+import { replyDocuments, scheduledProviderIdPattern, UpstreamError, type AccountMemberId } from "@meuhedet/core";
 
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new UpstreamError("UNEXPECTED_RESPONSE_SHAPE");
@@ -136,6 +136,7 @@ export function doctorCorrespondenceOutput(value: unknown, member: AccountMember
       ...clinicalText("Request", row.CustomerReferenceRequest),
       ...clinicalText("PrescriptionRequest", request?.Request),
       ...clinicalText("DoctorReply", reply?.DetailedDesc || reply?.ShortDesc),
+      documents: replyDocuments(row, member).map(({ documentRef, name }) => ({ documentRef, name })),
     };
   });
   return { Items: project(source.Items), Pending: project(source.Pending) };

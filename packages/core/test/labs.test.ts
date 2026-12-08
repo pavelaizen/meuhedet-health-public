@@ -2,12 +2,59 @@ import { describe, expect, it, vi } from "vitest";
 import { CookieJar } from "tough-cookie";
 import { MeuhedetClient } from "../src/client";
 import { PORTAL_ORIGIN } from "../src/transport";
+import { replyDocuments } from "../src/doctor-documents";
 
 async function session() {
   const jar = new CookieJar();
   await jar.setCookie("portal=secret; Secure; HttpOnly; Path=/", PORTAL_ORIGIN);
   return { provider: "meuhedet" as const, version: 1 as const, cookies: await jar.serialize(), authenticatedAt: new Date().toISOString() };
 }
+
+it("reads only files still attached to the signed-in patient's own visible replies", async () => {
+  const member = { id: "owner", idType: 1 };
+  const row = { CrmId: 11, CustomerId: member.id, CustomerIdType: 1, LoginCustomerId: member.id, LoginCustomerIdType: 1,
+    DoctorResponse: { Files: [
+      { Name: "document", Guid: "original", CrmId: 11, SiteId: 1, SourceSystem: 1, FormId: "demo-form", CustomerId: member.id, CustomerIdType: 1 },
+      { Name: "other", Guid: "foreign", CustomerId: "other", CustomerIdType: 1 },
+    ] } };
+  const files = replyDocuments(row, member);
+  expect(files).toHaveLength(1);
+  expect(files[0].documentRef).toMatch(/^[a-f0-9]{64}$/);
+  expect(replyDocuments({ ...row, LoginCustomerId: "other" }, member)).toEqual([]);
+  row.DoctorResponse.Files[0].Guid = "file%3D";
+  const identity = { Id: member.id, IdType: 1 };
+  let visible = true, downloads = 0;
+  const client = new MeuhedetClient({ session: await session(), fetch: async (input, init) => {
+    expect(init?.method).toBe("GET");
+    const url = new URL(input.toString());
+    if (url.pathname === "/api/Personal/User") return Response.json({ CurrentUser: identity, LoginUser: identity });
+    if (url.pathname.endsWith("/OnlineReferences")) return Response.json({ Items: visible ? [row] : [], Pending: [], HiddenItems: [row] });
+    expect(url.pathname).toBe("/umbraco/api/OnlineCommunicationApi/ReferenceFile");
+    expect(url.search).toBe("?guid=file%3D");
+    downloads++;
+    return new Response("%PDF-1.4", { headers: { "content-type": "application/pdf" } });
+  } });
+  const ref = files[0].documentRef!;
+  expect((await client.doctorDocument(ref)).mime).toBe("application/pdf");
+  visible = false;
+  await expect(client.doctorDocument(ref)).rejects.toMatchObject({ code: "DOCUMENT_NOT_IN_OWN_REPLIES" });
+  expect(downloads).toBe(1);
+});
+
+it.each([["7", false], ["0", true], [null, false]])("honors the portal recipient status %s", async (key, permitted) => {
+  const identity = { Id: "owner", IdType: 1 };
+  const client = new MeuhedetClient({ session: await session(), fetch: async (input, init) => {
+    expect(init?.method).toBe("GET");
+    if (new URL(input.toString()).pathname === "/api/Personal/User") return Response.json({ CurrentUser: identity, LoginUser: identity });
+    expect(new URL(input.toString()).pathname).toBe("/umbraco/api/v2/reference/doctors");
+    return Response.json({ Groups: [{ Description: "רפואת משפחה", Doctors: [
+      { MyDoctor: true, FirstName: "Demo", LastName: "Doctor", AvailablityStatus: { Key: key, Value: "portal status" } },
+    ] }] });
+  } });
+  const draft = await client.familyDoctorRequest();
+  expect(draft.doctors).toEqual([{ doctor: "Demo Doctor", available: permitted, reason: "portal status" }]);
+  expect(Boolean(draft.portalUrl)).toBe(permitted);
+});
 
 describe("first-party lab page contracts (synthetic responses)", () => {
   it("posts the lab page's exact date keys and preserves both visible and hidden items", async () => {

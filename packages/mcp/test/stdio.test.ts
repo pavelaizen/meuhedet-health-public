@@ -40,7 +40,8 @@ it("starts a read-only catalog even when booking is enabled in the environment",
     const { tools } = await client.listTools();
     expect(tools.map(tool => tool.name).sort()).toEqual([
       "meuhedet_appointment_availability", "meuhedet_doctor_correspondence", "meuhedet_future_appointments", "meuhedet_lab_result",
-      "meuhedet_lab_results", "meuhedet_lab_stickers", "meuhedet_prescription_history", "meuhedet_search_doctors",
+      "meuhedet_lab_results", "meuhedet_lab_stickers", "meuhedet_prepare_family_doctor_request",
+      "meuhedet_prescription_history", "meuhedet_read_doctor_document", "meuhedet_search_doctors",
       "meuhedet_search_laboratories", "meuhedet_session_status", "meuhedet_visit_referrals",
     ]);
     expect(tools.every(tool => tool.annotations?.readOnlyHint === true)).toBe(true);
