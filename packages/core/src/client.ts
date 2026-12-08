@@ -1,7 +1,9 @@
 import { ReauthenticationRequired, UpstreamError } from "./errors";
 import { safeClinical } from "./privacy";
 import type { MeuhedetSession } from "./session";
-import { MeuhedetTransport, PORTAL_ORIGIN, readCapped, type TransportOptions } from "./transport";
+import { MeuhedetTransport, PORTAL_ORIGIN, readCapped, readCappedBytes, type TransportOptions } from "./transport";
+import { replyDocuments } from "./doctor-documents";
+import { object } from "./directory";
 
 export interface AccountMemberId { id: string; idType: number; }
 
@@ -66,6 +68,45 @@ export class MeuhedetClient {
   async doctorCorrespondence(): Promise<unknown> {
     const url = new URL("/umbraco/api/OnlineCommunicationApi/OnlineReferences", PORTAL_ORIGIN);
     return readClinical(this.transport, url, { headers: { "x-support-online-references": "1" } }, "Items", "Pending");
+  }
+
+  async familyDoctorRequest() {
+    await this.ownMemberId();
+    const data = object(await readClinical(this.transport, new URL("/umbraco/api/v2/reference/doctors", PORTAL_ORIGIN), {}, "Groups"));
+    const family = (data.Groups as unknown[]).map(object).filter(g => g.Description === "רפואת משפחה");
+    const doctors = family.flatMap(group => {
+      if (!Array.isArray(group.Doctors)) throw new UpstreamError("UNEXPECTED_RESPONSE_SHAPE");
+      return group.Doctors.map(object).filter(d => d.MyDoctor === true).map(d => {
+        const status = object(d.AvailablityStatus);
+        const available = status.Key === "0" || status.Key === 0;
+        return { doctor: [d.FirstName, d.LastName].filter(x => typeof x === "string").join(" "), available,
+          reason: typeof status.Value === "string" ? status.Value.slice(0, 300) : "" };
+      });
+    });
+    return { doctors, ...(doctors.some(d => d.available) ? {
+      portalUrl: new URL("/פניות-לרופא-שלי/?openCreate=True&setMember=True", PORTAL_ORIGIN).href,
+    } : {}) };
+  }
+
+  async doctorDocument(documentRef: string) {
+    const member = await this.ownMemberId();
+    const box = object(await this.doctorCorrespondence());
+    const rows = [...box.Items as unknown[], ...box.Pending as unknown[]];
+    const matches = rows.flatMap(r => replyDocuments(object(r), member)).filter(f => f.documentRef === documentRef);
+    const file = matches[0];
+    if (matches.length !== 1 || !file.guid) throw new UpstreamError("DOCUMENT_NOT_IN_OWN_REPLIES");
+    const url = new URL("/umbraco/api/OnlineCommunicationApi/ReferenceFile?guid=" + file.guid, PORTAL_ORIGIN);
+    const response = await this.transport.request(url, { redirect: "error" });
+    if (!response.ok) { await response.body?.cancel(); throw new UpstreamError("DOCUMENT_UNAVAILABLE", response.status); }
+    const mime = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+    if (mime !== "application/pdf" && mime !== "image/jpeg" && mime !== "image/png") {
+      await response.body?.cancel(); throw new UpstreamError("UNSUPPORTED_DOCUMENT_FORMAT");
+    }
+    const bytes = Buffer.from(await readCappedBytes(response, 4 * 1024 * 1024));
+    const signature = mime === "application/pdf" ? Buffer.from("%PDF-") :
+      Buffer.from(mime === "image/png" ? "89504e470d0a1a0a" : "ffd8ff", "hex");
+    if (!bytes.subarray(0, signature.length).equals(signature)) throw new UpstreamError("UNSUPPORTED_DOCUMENT_FORMAT");
+    return { bytes, mime, name: file.name };
   }
 
   async #read(path: string, post = false, collection?: string): Promise<unknown> {

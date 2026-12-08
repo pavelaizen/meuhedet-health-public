@@ -139,12 +139,12 @@ it("returns only selected clinical fields from the read-only catalog", async () 
   const dashboardRow = { AppointmentDate: "2026-02-28", FromTime: "09:30", ProviderName: "Dr. Example", SpecialityName: "Family medicine" };
   const dashboardAppointments = vi.fn(async () => ({ Items: [dashboardRow] }));
   let appointments: unknown = { FutureAppointments: [{ ...dashboardRow, ServiceId: "2_456", ServiceType: 2, ProviderEntry: { Id: "456" } }, {
-    AppointmentDateAndTime: "2027-05-24T10:30:00+03:00", ProviderName: "Dr. Specialist", SpecialityName: "ראומטולוגיה",
+    AppointmentDateAndTime: "2030-06-17T14:10:00+03:00", ProviderName: "Dr. Specialist", SpecialityName: "Example specialty",
     City: "Example City", AppointmentType: 0, ServiceId: "123", ServiceType: 2,
-    ProviderEntry: { Id: "2_123", FirstQueues: { Clinic: { AppointmentDateAndTime: "2027-03-15T09:30:00+02:00" } } },
+    ProviderEntry: { Id: "2_123", FirstQueues: { Clinic: { AppointmentDateAndTime: "2030-02-18T13:40:00+02:00" } } },
     AppointmentIdentifier: "synthetic private data",
   }, {
-    AppointmentDateAndTime: "2027-05-25T07:45:00+03:00", ProviderName: "Example lab", City: "Example City",
+    AppointmentDateAndTime: "2030-06-18T08:15:00+03:00", ProviderName: "Example lab", City: "Example City",
     AppointmentType: 0, ServiceId: "000123", ServiceType: 6, ProviderEntry: { Id: "2_other" },
     ExternalAppointmentId: "synthetic private data",
   }], MemberDetails: { name: "synthetic private data" }, TemporaryApprovalCode: "synthetic private data" };
@@ -183,14 +183,14 @@ it("returns only selected clinical fields from the read-only catalog", async () 
     ] }] }] });
     const future = await client.callTool({ name: "meuhedet_future_appointments", arguments: {} });
     expect(future.structuredContent).toEqual({ Items: [{ ...dashboardRow, providerId: "2_456" }, {
-      AppointmentDateAndTime: "2027-05-24T10:30:00+03:00", ProviderName: "Dr. Specialist", SpecialityName: "ראומטולוגיה",
+      AppointmentDateAndTime: "2030-06-17T14:10:00+03:00", ProviderName: "Dr. Specialist", SpecialityName: "Example specialty",
       City: "Example City", AppointmentType: 0, providerId: "2_123",
     }, {
-      AppointmentDateAndTime: "2027-05-25T07:45:00+03:00", ProviderName: "Example lab", City: "Example City",
+      AppointmentDateAndTime: "2030-06-18T08:15:00+03:00", ProviderName: "Example lab", City: "Example City",
       AppointmentType: 0, providerId: "6_000123",
     }] });
     expect(dashboardAppointments).not.toHaveBeenCalled();
-    expect(JSON.stringify(future)).not.toContain("2027-03-15");
+    expect(JSON.stringify(future)).not.toContain("2030-02-18");
     for (const response of [list, detail, future]) expect(JSON.stringify(response)).not.toContain("synthetic private data");
     summary = { Stickers: [{ TestDate: "2026-02-28" }] };
     const missingReference = await client.callTool({ name: "meuhedet_lab_stickers", arguments: {} });
@@ -228,6 +228,7 @@ it("exposes only the owner's referral summaries, prescription details and doctor
         { CustomerId: "synthetic-owner", CustomerIdType: 1, FormDate: "2026-02-28", FormDoctorName: "Dr. Example",
         DocumentTypeDesc: "Laboratory referral", DocumentDescription: "Follow-up", DocumentGuid: "sensitive-private-field" }] }),
       prescriptionHistory: prescriptions,
+      familyDoctorRequest: async () => ({ doctors: [] }),
       doctorCorrespondence: async () => ({ Items: [
         { ...ownCase, CustomerId: "synthetic-other", LoginCustomerId: "synthetic-other", DoctorResponse: { DetailedDesc: "sensitive-private-field" } }, ownCase,
       ], Pending: [{ ...ownCase, DoctorResponse: null, Status: 1 }], HiddenItems: [{ ...ownCase, CustomerReferenceRequest: "sensitive-private-field" }] }),
@@ -238,6 +239,15 @@ it("exposes only the owner's referral summaries, prescription details and doctor
   await server.connect(serverTransport);
   await client.connect(clientTransport);
   try {
+    const name = "meuhedet_prepare_family_doctor_request";
+    const draft = "אבג 1".repeat(40);
+    expect((await client.callTool({ name, arguments: { draft } })).structuredContent)
+      .toEqual({ doctors: [], draft, sent: false });
+    expect((await client.callTool({ name, arguments: {} })).structuredContent)
+      .toEqual({ doctors: [], sent: false });
+    for (const invalid of [draft + "א", "שלום!", "א\nב", "א📌ב"]) {
+      expect((await client.callTool({ name, arguments: { draft: invalid } })).isError).toBe(true);
+    }
     const referrals = await client.callTool({ name: "meuhedet_visit_referrals", arguments: {} });
     expect(referrals.structuredContent).toEqual({ Items: [{ FormDate: "2026-02-28", FormDoctorName: "Dr. Example",
       DocumentTypeDesc: "Laboratory referral", DocumentDescription: "Follow-up" }] });

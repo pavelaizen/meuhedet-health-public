@@ -14,8 +14,11 @@ export interface TransportOptions {
   now?: () => number;
 }
 export async function readCapped(response: Response, maxBytes = 2_000_000): Promise<string> {
+  return new TextDecoder().decode(await readCappedBytes(response, maxBytes));
+}
+export async function readCappedBytes(response: Response, maxBytes: number): Promise<Uint8Array> {
   const reader = response.body?.getReader();
-  if (!reader) return "";
+  if (!reader) return new Uint8Array();
   const chunks: Uint8Array[] = []; let size = 0;
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
@@ -40,7 +43,7 @@ export async function readCapped(response: Response, maxBytes = 2_000_000): Prom
   }
   const joined = new Uint8Array(size); let offset = 0;
   for (const chunk of chunks) { joined.set(chunk, offset); offset += chunk.byteLength; }
-  return new TextDecoder().decode(joined);
+  return joined;
 }
 export function checkedUrl(input: string | URL): URL {
   let url: URL;
