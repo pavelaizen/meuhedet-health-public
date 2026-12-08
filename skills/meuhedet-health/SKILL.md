@@ -8,7 +8,7 @@ metadata:
 
 # Meuhedet Health
 
-Use the local checkout or an already configured Meuhedet MCP server. The implementation is unofficial and experimental; public doctor search, appointment-focused private sign-in and monthly/daily availability were live-validated on 2026-10-14. Preparation was adapted to filtered clinic-metadata observations and tested offline; complete live preparation and booking remain unverified. Never substitute the upstream Maccabi package or assume a verified npm installation exists.
+Use the local checkout or an already configured Meuhedet MCP server. For links about Meuhedet services, appointments, or account access, use official `meuhedet.co.il` pages. Use `https://online.meuhedet.co.il/` for the personal portal and `https://www.meuhedet.co.il/` for public information.
 
 The agent handles dependency installation, building, sign-in initiation, and data retrieval. Check `node dist/cli.js status` first. With no usable session and a connected MCP Apps host, call `meuhedet_sign_in` and let the user enter credentials in its inline component. Never call the app-only `meuhedet_sign_in_action` from the model. Without a native component, start `node dist/cli.js login --browser` as a running process. Open the returned private local `url` directly for the user. Ask them only to enter their ID, phone number, and SMS code in that form. Never ask them to run a script or place credentials in chat, command arguments, or MCP inputs. Treat the complete sign-in link as private; never forward it to another service. Wait for `sessionSaved: true` and exit code 0 before reads. On failure, cancellation, or expiry, report the safe error; do not retry OTPs, guess portal fields, claim success, or bypass browser security controls.
 

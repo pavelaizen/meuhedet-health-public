@@ -41,6 +41,8 @@ The mini-PC launcher `deploy/mini/run-larisa-tunnel` serves HTTP MCP on an owner
 
 `MEUHEDET_HTTP_APPOINTMENT_CARDS=1` enables in-chat cards for each enabled operation when the client does not advertise form elicitation. `MEUHEDET_HTTP_RESCHEDULE_CARD=1` enables the card for transfers alone. Each card shows the provider, clinic and applicable slots, then sends confirmation through an app-only tool after a button press. Its one-use token is returned only in widget metadata, expires with the proposal, and is checked in the same organization, user and conversation. Both approval paths use the same calendar revalidation and attempt journal. The host must support MCP Apps and permit the write action.
 
+For card confirmations, the proposal details are sent to the card. The card displays the verified result after the operation and retains its last displayed status in ChatGPT where widget state is supported. The calendar remains the source of truth for current appointments.
+
 ## Cancel an existing visit
 
 `meuhedet_prepare_cancellation` checks one in-person doctor or laboratory visit by `providerId` and exact `currentTime` in Israel time. It requires the Cancel action in the member's full calendar and the ordinary cancellation wizard. The observed informational clinic-visit recommendation for dermatology does not block cancellation of an in-person visit. The in-chat confirmation shows the provider, clinic and exact time.

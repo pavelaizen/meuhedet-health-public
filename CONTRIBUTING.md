@@ -1,6 +1,6 @@
 # Contributing
 
-This is an unofficial, experimental Meuhedet adaptation of Maccabi Health by Oren Yomtov. The source is MIT-licensed and retains the upstream copyright notice. Keep that attribution in source redistributions.
+This is an unofficial, experimental Meuhedet client. Keep the copyright and license notices in [LICENSE](LICENSE) when redistributing the source.
 
 ## Local checks
 

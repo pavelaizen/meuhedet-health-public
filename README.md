@@ -2,7 +2,7 @@
 
 An unofficial, experimental TypeScript client, CLI, and MCP server for account reads, public doctor search, and appointment changes with explicit confirmation.
 
-This is an adaptation of [Maccabi Health by Oren Yomtov](https://github.com/orenyomtov/maccabi-health), licensed under MIT and based on upstream commit `1df6d615c952351fec1eb598bdcc8a3b43563b49`. The original copyright notice is retained. This project is not affiliated with Meuhedet.
+This project is independently maintained and licensed under MIT. The copyright and license notices are in [LICENSE](LICENSE).
 
 ## Current scope
 

@@ -12,7 +12,8 @@ const cardLabels = {
 
 export function appointmentCard(action: keyof typeof cardLabels) {
   const labels = cardLabels[action];
-  const uri = `ui://meuhedet/${action}-v1.html`;
+  const uri = `ui://meuhedet/${action}-v2.html`;
+  const previousUri = `ui://meuhedet/${action}-v1.html`;
   const tool = `meuhedet_confirm_${action}_card`;
   const markup = `
 <meta charset="utf-8">
@@ -37,8 +38,8 @@ export function appointmentCard(action: keyof typeof cardLabels) {
   <p id="specialization" dir="auto" hidden></p>
   <p id="clinic" dir="auto"></p>
   <dl>
-    <div id="existing" hidden><dt>Текущая запись по Израилю</dt><dd id="current"></dd></div>
-    <div id="proposed" hidden><dt>Новое время по Израилю</dt><dd id="target"></dd></div>
+    <div id="existing" hidden><dt id="current-label">Текущая запись по Израилю</dt><dd id="current"></dd></div>
+    <div id="proposed" hidden><dt id="target-label">Новое время по Израилю</dt><dd id="target"></dd></div>
   </dl>
   <p id="referral" hidden>На первый визит Meuhedet просит взять направление.</p>
   <p id="clinicNotice" hidden>Для консультации по родинкам Meuhedet рекомендует очный визит.</p>
@@ -70,9 +71,30 @@ export function appointmentCard(action: keyof typeof cardLabels) {
     });
   }
 
+  function saveOutcome(proposalId, state) {
+    try { window.openai?.setWidgetState?.({ privateContent: { proposalId, state } }); }
+    catch { /* The current view still displays the verified result. */ }
+  }
+
+  function showOutcome(state) {
+    used = true;
+    proposal = undefined;
+    clearTimeout(expiryTimer);
+    confirmButton.disabled = true;
+    confirmButton.hidden = true;
+    if (state === labels.outcome) {
+      statusText.textContent = labels.success;
+      document.getElementById("current-label").textContent = "Прежняя запись по Израилю";
+      document.getElementById("target-label").textContent = "Подтверждённая запись по Израилю";
+    } else if (state === "old_appointment_observed") {
+      statusText.textContent = "В календаре Meuhedet по-прежнему действует исходная запись.";
+    } else statusText.textContent = state === "expired" ? expired : uncertain;
+  }
+
   function render({ structuredContent: data, _meta } = {}) {
-    if (used || data?.confirmationMode !== "card" || !data.review) return;
-    const review = data.review;
+    const details = _meta?.appointmentCard ?? data;
+    if (used || data?.confirmationMode !== "card" || !details?.review) return;
+    const review = details.review;
     document.getElementById("provider").textContent = review.doctor;
     document.getElementById("clinic").textContent = review.clinic;
     const specialization = document.getElementById("specialization");
@@ -91,8 +113,13 @@ export function appointmentCard(action: keyof typeof cardLabels) {
     document.getElementById("referral").hidden = !review.referralRequiredForFirstVisit;
     document.getElementById("clinicNotice").hidden = !review.preferClinicForMoles;
     card.hidden = false;
+    const saved = window.openai?.widgetState?.privateContent;
+    if (saved && saved.proposalId === details.proposalId && saved.state) {
+      showOutcome(saved.state);
+      return;
+    }
     const approvalToken = _meta?.[labels.tokenKey];
-    const remaining = Date.parse(data.expiresAt) - Date.now();
+    const remaining = Date.parse(details.expiresAt) - Date.now();
     clearTimeout(expiryTimer);
     if (!approvalToken || !(remaining > 0)) {
       proposal = undefined;
@@ -100,7 +127,7 @@ export function appointmentCard(action: keyof typeof cardLabels) {
       statusText.textContent = approvalToken ? expired : "Этот чат не передал данные для подтверждения.";
       return;
     }
-    proposal = { proposalId: data.proposalId, approvalToken };
+    proposal = { proposalId: details.proposalId, approvalToken };
     confirmButton.disabled = false;
     statusText.textContent = "";
     expiryTimer = setTimeout(() => {
@@ -139,17 +166,23 @@ export function appointmentCard(action: keyof typeof cardLabels) {
     clearTimeout(expiryTimer);
     confirmButton.disabled = true;
     statusText.textContent = labels.busy;
+    saveOutcome(args.proposalId, "attempting");
+    let state = "outcome_uncertain";
     try {
       const result = await request("tools/call", { name: "${tool}", arguments: args });
       const data = result?.structuredContent;
-      if (data?.state === labels.outcome) statusText.textContent = labels.success;
-      else if (data?.state === "old_appointment_observed") statusText.textContent = "В календаре Meuhedet по-прежнему действует исходная запись.";
+      if (data?.state === labels.outcome || data?.state === "old_appointment_observed") state = data.state;
       else if (["RESCHEDULE_PROPOSAL_EXPIRED", "CANCELLATION_PROPOSAL_EXPIRED", "BOOKING_PROPOSAL_EXPIRED"].includes(data?.error?.code))
-        statusText.textContent = expired;
-      else statusText.textContent = uncertain;
+        state = "expired";
     } catch {
-      statusText.textContent = uncertain;
+      // A failed bridge response is not evidence that the write was rejected.
     }
+    showOutcome(state);
+    saveOutcome(args.proposalId, state);
+    void request("ui/update-model-context", {
+      content: [{ type: "text", text: "Meuhedet confirmation card: " + statusText.textContent }],
+      structuredContent: { meuhedetConfirmationOutcome: state },
+    }).catch(() => {});
   });
 
   if (window.parent !== window) {
@@ -168,5 +201,5 @@ export function appointmentCard(action: keyof typeof cardLabels) {
     });
   }
 </script>`;
-  return { uri, tool, markup, tokenKey: labels.tokenKey };
+  return { uri, previousUri, tool, markup, tokenKey: labels.tokenKey };
 }

@@ -12,9 +12,9 @@ async function session() {
   return { provider: "meuhedet" as const, version: 1 as const, cookies: await jar.serialize(), authenticatedAt: new Date().toISOString() };
 }
 describe("Meuhedet session and reads", () => {
-  it("rejects a Maccabi or malformed imported session", async () => {
+  it("rejects an imported session with an unsupported provider or invalid cookies", async () => {
     const valid = await session();
-    expect(() => new MeuhedetClient({ session: { ...valid, provider: "maccabi" } as never })).toThrow("could not be completed");
+    expect(() => new MeuhedetClient({ session: { ...valid, provider: "unsupported" } as never })).toThrow("could not be completed");
     expect(() => new MeuhedetClient({ session: { ...valid, cookies: { cookies: [{ domain: "evil.example" }] } } as never })).toThrow();
   });
   it("follows only two permitted HTTPS origins and never forwards credentials elsewhere", async () => {

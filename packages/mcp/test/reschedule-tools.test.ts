@@ -1,7 +1,9 @@
 import { Client, InMemoryTransport, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { expect, it, vi } from "vitest";
+import { runInNewContext } from "node:vm";
 import { createMeuhedetMcpServer } from "../src/tools";
 import { createMeuhedetHttpMcp } from "../src/http";
+import { appointmentCard } from "../src/appointment-card";
 import type { BookingJournal, BookingState } from "../src/booking-journal";
 import type { MeuhedetSession, PreparedBooking, PreparedCancellation, PreparedReschedule } from "@meuhedet/core";
 
@@ -183,11 +185,17 @@ it("binds a card confirmation to the exact proposal and conversation without exp
     expect(submit?._meta?.ui).toEqual({ visibility: ["app"] });
     const prepared = await f.call("meuhedet_prepare_reschedule", choice);
     const proposal = prepared.structuredContent as Record<string, unknown>;
-    expect(proposal).toMatchObject({ confirmationMode: "card", appointmentChanged: false, review: choice });
+    expect(proposal).toMatchObject({ confirmationMode: "card", appointmentChanged: false });
+    expect(proposal.instruction).toMatch(/only.*card/i);
+    expect(proposal).not.toHaveProperty("review");
+    const card = prepared._meta?.appointmentCard as { proposalId: string; review: object };
+    expect(card.review).toMatchObject(choice);
+    expect(JSON.stringify([prepared.content, proposal])).not.toContain(card.proposalId);
+    expect(JSON.stringify([prepared.content, proposal])).not.toContain(choice.currentTime);
     const token = prepared._meta?.rescheduleCardToken;
     expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(JSON.stringify([prepared.content, proposal])).not.toContain(token);
-    const confirm = (approvalToken: unknown) => f.call("meuhedet_confirm_reschedule_card", { proposalId: proposal.proposalId, approvalToken });
+    const confirm = (approvalToken: unknown) => f.call("meuhedet_confirm_reschedule_card", { proposalId: card.proposalId, approvalToken });
     expect((await confirm("a".repeat(43))).structuredContent).toMatchObject({ error: { code: "RESCHEDULE_APPROVAL_INVALID" } });
     f.setChatSession("other-chat");
     expect((await confirm(token)).structuredContent).toMatchObject({ error: { code: "RESCHEDULE_APPROVAL_SCOPE_MISMATCH" } });
@@ -197,6 +205,49 @@ it("binds a card confirmation to the exact proposal and conversation without exp
     expect((await confirm(token)).structuredContent).toMatchObject({ error: { code: "RESCHEDULE_PROPOSAL_UNKNOWN" } });
     expect(f.operations.submitReschedule).toHaveBeenCalledTimes(1);
   } finally { await f.close(); }
+});
+
+it("restores the confirmed appointment card without enabling the button or sending another request", async () => {
+  const response = {
+    structuredContent: { confirmationMode: "card" },
+    _meta: { appointmentCard: { proposalId: "demo", review: prepared.review, expiresAt: new Date(Date.now() + 60_000).toISOString() },
+      rescheduleCardToken: "test-approval-token" },
+  };
+  type WidgetState = { privateContent: { proposalId: string; state: string } };
+  let widgetState: WidgetState | undefined;
+  const calls: string[] = [];
+  function open() {
+    const onClick = vi.fn<(event: { isTrusted: boolean }) => Promise<void>>();
+    const get = new Map<string, { hidden: boolean; disabled: boolean; textContent: string }>();
+    const getElementById = (id: string) => {
+      if (!get.has(id)) get.set(id, { hidden: false, disabled: true, textContent: "",
+        ...{ addEventListener: (_: string, callback: typeof onClick) => onClick.mockImplementation(callback) } });
+      return get.get(id);
+    };
+    let receive: (event: object) => void = () => {};
+    const parent = { postMessage(message: { id?: number; method: string }) {
+      if (message.method === "tools/call") calls.push(message.method);
+      if (!message.id) return;
+      queueMicrotask(() => receive({ source: parent, origin: "https://chatgpt.com", data: { jsonrpc: "2.0", id: message.id,
+        result: { structuredContent: { state: "rescheduled" } } } }));
+    } };
+    runInNewContext(appointmentCard("reschedule").markup.match(/<script>([\s\S]*)<\/script>/)![1], {
+      window: { parent, openai: { widgetState, setWidgetState: (state: WidgetState) => { widgetState = state; } },
+        addEventListener: (_: string, callback: typeof receive) => { receive = callback; } },
+      document: { getElementById }, ResizeObserver: class { observe() {} }, setTimeout, clearTimeout,
+    });
+    receive({ source: parent, origin: "https://chatgpt.com",
+      data: { jsonrpc: "2.0", method: "ui/notifications/tool-result", params: response } });
+    return { getElementById, onClick };
+  }
+  const card = open();
+  expect(card.getElementById("confirm")?.disabled).toBe(false);
+  await card.onClick({ isTrusted: true });
+  expect(widgetState).toEqual({ privateContent: { proposalId: "demo", state: "rescheduled" } });
+  const restored = open();
+  expect(restored.getElementById("confirm")).toMatchObject({ hidden: true, disabled: true });
+  expect(restored.getElementById("status")?.textContent).toContain("Перенос подтверждён");
+  expect(calls).toEqual(["tools/call"]);
 });
 
 it.each([
@@ -214,7 +265,7 @@ it.each([
     const tokenKey = name === "appointment" ? "bookingCardToken" : "cancellationCardToken";
     const token = proposal._meta?.[tokenKey];
     expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    const { proposalId } = proposal.structuredContent as { proposalId: string };
+    const { proposalId } = proposal._meta?.appointmentCard as { proposalId: string };
     const args = { proposalId, approvalToken: token };
     expect((await f.call("meuhedet_confirm_reschedule_card", args)).isError).toBe(true);
     expect((await f.call(`meuhedet_confirm_${name}_card`, args)).structuredContent).toMatchObject({ state: outcome });

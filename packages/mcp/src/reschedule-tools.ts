@@ -43,6 +43,9 @@ interface Change<Choice, Prepared extends PreparedChange<Choice>> {
 const output = (value: Record<string, unknown>): CallToolResult => ({
   content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value,
 });
+const cardInstruction = "Use only the interactive Meuhedet card for this appointment change. " +
+  "Reply with one short sentence directing the user to its confirmation button. " +
+  "Do not create a second card, table, status badge, or visual summary. The interactive card shows the result after submission.";
 
 function supportsForm(server: McpServer): boolean {
   const elicitation = server.server.getClientCapabilities()?.elicitation;
@@ -60,10 +63,14 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
     ? appointmentCard(name) : undefined;
   if (card) {
     const mimeType = "text/html;profile=mcp-app";
-    server.registerResource("meuhedet-" + name + "-card", card.uri, { mimeType }, async () => ({
-      contents: [{ uri: card.uri, mimeType, text: card.markup,
-        _meta: { ui: { prefersBorder: true, csp: { connectDomains: [], resourceDomains: [] } } } }],
-    }));
+    for (const [label, uri] of [["card", card.uri], ["previous-card", card.previousUri]]) {
+      server.registerResource("meuhedet-" + name + "-" + label, uri, { mimeType }, async () => ({
+        contents: [{ uri, mimeType, text: card.markup, _meta: {
+          ui: { prefersBorder: true, csp: { connectDomains: [], resourceDomains: [] } },
+          "openai/widgetDescription": cardInstruction,
+        } }],
+      }));
+    }
   }
   async function safe<T>(work: () => Promise<T>): Promise<T | CallToolResult> {
     try { return await work(); }
@@ -93,7 +100,7 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
   }
 
   server.registerTool("meuhedet_prepare_" + name, {
-    description: change.prepareDescription + (card ? " If the result has confirmationMode=card, tell the user to use the confirmation button on the card. Wait for their interaction." : ""),
+    description: change.prepareDescription + (card ? " For confirmationMode=card: " + cardInstruction : ""),
     inputSchema: change.schema,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     ...(card ? { _meta: { ui: { resourceUri: card.uri }, "openai/outputTemplate": card.uri } } : {}),
@@ -113,9 +120,12 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
     const expiresAt = now() + 300_000;
     const cardToken = card && !supportsForm(server) ? randomBytes(32).toString("base64url") : undefined;
     proposals.set(proposalId, { prepared, authenticatedAt: session.authenticatedAt, expiresAt, scope: scope!, cardToken });
-    const result = output({ proposalId, review: prepared.review, expiresAt: new Date(expiresAt).toISOString(),
-      appointmentChanged: false, ...(cardToken ? { confirmationMode: "card" } : {}) });
-    return card && cardToken ? { ...result, _meta: { [card.tokenKey]: cardToken } } : result;
+    const details = { proposalId, review: prepared.review, expiresAt: new Date(expiresAt).toISOString() };
+    if (card && cardToken) return {
+      ...output({ confirmationMode: "card", appointmentChanged: false, instruction: cardInstruction }),
+      _meta: { appointmentCard: details, [card.tokenKey]: cardToken },
+    };
+    return output({ ...details, appointmentChanged: false });
   })));
 
   if (!enableExecution) return;
