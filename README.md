@@ -1,56 +1,87 @@
 # Meuhedet Health
 
-An unofficial, experimental TypeScript client, CLI, and MCP server for account reads, public doctor search, and appointment changes with explicit confirmation.
+Connect a compatible chat client such as ChatGPT to your own Meuhedet (מאוחדת) account. You can look up lab results, read a doctor's reply and its attachments, or find an earlier appointment and review the exact change before confirming it. The project includes a Model Context Protocol (MCP) server, a CLI, and a TypeScript client. It is independently maintained and uses the same services as the Meuhedet portal. Portal changes can affect availability.
 
-This project is independently maintained and licensed under MIT. The copyright and license notices are in [LICENSE](LICENSE).
+## What you can do
 
-## Current scope
+| Task | How it works |
+| --- | --- |
+| Find a doctor or laboratory | Search the public directory by doctor name, specialty, laboratory or service. An optional exact-city filter narrows results. Directory search works before sign-in. |
+| Check appointments and openings | Read upcoming appointments. Use a provider from the directory or an existing booking to see available dates for a month or exact slots for a day. Doctor availability can include clinic, video and phone visits. Laboratory slots are in person. Times use the Israel time zone (`Asia/Jerusalem`). |
+| Book, move or cancel | The configured private HTTP connector supports ordinary in-person doctor **and laboratory** visits. Review the provider, clinic and exact time. A move keeps the same doctor and clinic or the same laboratory and submits a single update. |
+| Read lab results | View the dashboard summary, list tests within a date range, then open a result using the identifiers and date from that list. Results can include numerical values, units, reference ranges and qualitative findings where available. |
+| Read prescriptions and referrals | Read prescription history and visit referrals. The local default server also offers the dashboard prescription summary, active and purchased medicines, medicine approvals and visit approvals. The private HTTP and read-only catalogs return referral summaries and up to 30 prescription rows. |
+| Read a doctor's reply and attachments | View the signed-in member's open and closed online requests, text, replies and status. Open a reply attachment by its document reference. PDFs can be read one page at a time as text or rendered images. Scans, JPEGs and PNGs can be viewed as images. PDF processing runs locally with Poppler, included in the deployment image. |
+| Prepare a message for the family doctor | Check whether the doctor is accepting online requests and optionally prepare a draft of up to **200 characters**, including spaces. Use letters, digits and spaces. When available, open the official form, choose the recipient and submit the draft there. If Meuhedet blocks the request, the tool returns the portal's reason. |
 
-The implemented reads are dashboard lab stickers, a date-filtered lab list, individual lab-result details, the dashboard prescription summary, prescription history, active/purchased medicines, medicine approvals, future appointments, visit approvals, visit referrals, and online doctor correspondence. Lab details preserve the source response, including numeric or qualitative results when supplied. This is not a guarantee of full history or completeness. Prescription retention is also unknown. Request contracts come from Meuhedet's first-party frontend assets.
+### Appointment confirmation and calendars
 
-The optional private HTTP MCP supports booking, rescheduling, and cancelling ordinary in-person appointments. Each change requires explicit confirmation of the doctor, clinic, and time in the chat. The server verifies the outcome against the account calendar. See the [appointment workflow](docs/APPOINTMENTS.md) for deployment flags and limitations.
-
-The login flow parses the observed first-step login form, dynamically looks for OTP controls, and verifies an authenticated future-appointment response without opening laboratory records before saving a session. Appointment-focused private browser sign-in completed a live run on 2026-10-14 after correcting singleton OTP-control parsing; unfamiliar portal changes still fail closed. `session-import` is also available for a serialized Meuhedet session obtained for your own account. Never share raw HAR files, cookies, session JSON, or unredacted health data in chat, issues, or commits.
-
-Use this only with your own account. An empty result does not establish that no record exists. See [validation status and next steps](docs/API-SOURCES.md) and [privacy and sessions](docs/AUTH.md).
+1. **Find an appointment or slot.** Ask, for example, “Is there an earlier opening with the same doctor at the same clinic?” A search or prepared proposal leaves the booking as it is.
+2. **Review and confirm.** The private connector uses a host approval form or, when configured, an in-chat card. Proposals expire after five minutes. On approval, the server rechecks the account and appointment details before submitting. Extra billing steps, unsupported visit types or a change in availability can stop a proposal.
+3. **Check the result.** The private connector reports success after checking the Meuhedet appointment list. For a move it checks both that the new visit appears and the old one is gone. If the outcome is uncertain, check upcoming appointments before taking further action. The attempt journal blocks automatic replay.
+4. **Choose a personal calendar.** A separate action on the confirmed card asks the chat to add, move or remove the event in your preferred calendar. If the calendar or matching event is unclear, the chat is asked to clarify. Hosts with file downloads also offer an `.ics` file for a new booking, containing a generic title, time and clinic. Importing it saves a snapshot. Later changes require calendar access in the chat or a manual edit.
 
 ## Run from a checkout
 
-Use Node.js 24 or Node.js 22.18 or later to build and test locally. CI is configured to smoke-test the packed runtime artifact on Node.js 22.0. No npm registry package is documented; run from a local checkout:
+Build with Node.js 24 or Node.js 22.18 or later. To try the read-only server, run these commands from the checkout. The browser sign-in command prints a private local link. Complete the SMS step in that form.
 
 ```sh
-npm install
+npm ci
 npm run build
-node dist/cli.js help
-```
-
-A connected MCP Apps host can display the sign-in form inside the chat using `meuhedet_sign_in`; see [setup](docs/MCP.md). Without native UI support, the agent starts `login --browser`, opens the returned private local link, and waits while you enter your sign-in details and SMS code. You do not need to run commands yourself. The current login protocol remains experimental despite the successful appointment-focused live validation; future 401 responses require another private sign-in.
-
-Commands include:
-
-```sh
 node dist/cli.js login --browser
-node dist/cli.js lab-stickers
-node dist/cli.js lab-results --from 2026-01-01 --to 2026-09-29
-# Use LabCode, StickerId and TestDate from a returned record:
-node dist/cli.js lab-result --lab-code CODE --sticker-id ID --date YYYYMMDD
-node dist/cli.js prescriptions
-node dist/cli.js future-appointments
-node dist/cli.js visit-approvals
-node dist/cli.js visit-referrals
-node dist/cli.js logout
 ```
 
-See the [CLI reference](docs/CLI.md), [MCP setup](docs/MCP.md), and [capabilities](docs/CAPABILITIES.md).
+Configure your MCP host to launch the following command, replacing the path with the absolute path to your build.
 
-For an isolated, read-only installation, see [Linux stdio deployment](deploy/mini/README.md). For a private HTTP connection to ChatGPT, see the [appointment workflow](docs/APPOINTMENTS.md).
+```json
+{
+  "mcpServers": {
+    "meuhedet-health": {
+      "command": "node",
+      "args": ["/absolute/path/to/meuhedet-health/dist/cli.js", "mcp", "--read-only"]
+    }
+  }
+}
+```
 
-## TypeScript client
+### Choose a server mode
 
-After building, import from the local package entry point:
+| Arguments after `node dist/cli.js` | Available features |
+| --- | --- |
+| `mcp --read-only` | Public directory, availability, appointments, labs, prescription history, referrals, doctor correspondence, documents and family-doctor drafts. Sign in through the CLI. |
+| `mcp --reschedule-preview` | Read-only catalog plus a check of a proposed move. |
+| `mcp --reschedule` | Read-only catalog plus the ability to move an existing visit in a host that supports approval forms. |
+| `mcp --reschedule-http` | Private HTTP over a Unix socket for a tunnel. Uses the read-only catalog with move previews. Booking, moving, cancellation, sign-in renewal and cards are separately configurable. |
+| `mcp` | Default local stdio catalog with in-chat sign-in, the additional medication and approval readers, and a doctor-booking workflow. Execution requires host approval and `MEUHEDET_ENABLE_BOOKING=1`. Its booking-status tool reads the local attempt marker. |
+
+For private HTTP, enable the required operations individually with `MEUHEDET_HTTP_BOOKING`, `MEUHEDET_HTTP_RESCHEDULE` and `MEUHEDET_HTTP_CANCELLATION` set to `1`. Use `MEUHEDET_HTTP_APPOINTMENT_CARDS=1` for card confirmation in compatible hosts without form elicitation, or `MEUHEDET_HTTP_RESCHEDULE_CARD=1` for move cards alone. See [appointment setup](docs/APPOINTMENTS.md#transfer-an-existing-visit) and the [Linux deployment guide](deploy/mini/README.md).
+
+### Sign-in and account scope
+
+The server uses one local Meuhedet session. In a compatible MCP Apps host, `meuhedet_sign_in` opens a private card where the user requests and enters the SMS code. Private HTTP renewal requires a saved sign-in profile and `MEUHEDET_HTTP_SIGN_IN=1`. Other options include interactive terminal login, the local browser form and importing your own serialized session. The optional keepalive (`MEUHEDET_SESSION_KEEPALIVE=1` in read-only or private HTTP modes) can keep an active session in use. Meuhedet may still require a fresh sign-in.
+
+Account reads cover the signed-in member. Family-profile switching is outside the current catalog. Read-only clinical tools return selected fields, so an empty or partial response can require checking the official portal. Keep session files, SMS codes and medical records private. See [authentication and storage](docs/AUTH.md).
+
+## MCP tool reference
+
+All names below use the `meuhedet_` prefix. The host's `tools/list` response shows the tools available in the selected mode.
+
+| Area | Tool names after the prefix |
+| --- | --- |
+| Session and sign-in | `session_status` checks for a saved local session. `sign_in` opens the sign-in card. |
+| Directory and schedule | `search_doctors`, `search_laboratories`, `appointment_availability`, `future_appointments` |
+| Appointments | `prepare_appointment`, `execute_appointment`, `prepare_reschedule`, `execute_reschedule`, `prepare_cancellation`, `execute_cancellation`, `booking_status` |
+| Lab results | `lab_stickers`, `lab_results`, `lab_result` |
+| Prescriptions, medicines and approvals | `prescriptions`, `prescription_history`, `active_medicines`, `purchased_medicines`, `medicine_approvals`, `visit_approvals`, `visit_referrals` |
+| Doctor correspondence | `doctor_correspondence`, `read_doctor_document`, `prepare_family_doctor_request` |
+| Card controls | `sign_in_action`, `confirm_appointment_card`, `confirm_reschedule_card`, `confirm_cancellation_card` are app-only tools used by their respective cards. |
+
+## CLI and TypeScript
+
+Run `node dist/cli.js help` for CLI commands, including `status`, `logout` and account reads. After building, TypeScript callers can import the authentication and account clients from the package entry point.
 
 ```ts
 import { MeuhedetAuth, MeuhedetClient } from "meuhedet-health";
 ```
 
-The library API is experimental. Read the docs before using it with a real account.
+Run `npm run check` for type checking, the build and tests. The project is licensed under MIT. See the [CLI reference](docs/CLI.md), [MCP setup](docs/MCP.md), [source and validation notes](docs/API-SOURCES.md), and [license](LICENSE).
