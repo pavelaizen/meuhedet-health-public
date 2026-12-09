@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import { runInNewContext } from "node:vm";
 import { createMeuhedetMcpServer } from "../src/tools";
 import { createMeuhedetHttpMcp } from "../src/http";
+import { calendarOffer } from "../src/appointment-calendar";
 import { appointmentCard } from "../src/appointment-card";
 import type { BookingJournal, BookingState } from "../src/booking-journal";
 import type { MeuhedetSession, PreparedBooking, PreparedCancellation, PreparedReschedule } from "@meuhedet/core";
@@ -207,47 +208,89 @@ it("binds a card confirmation to the exact proposal and conversation without exp
   } finally { await f.close(); }
 });
 
-it("restores the confirmed appointment card without enabling the button or sending another request", async () => {
+it.each([
+  ["appointment", preparedBooking.review, "bookingCardToken", "booked"],
+  ["reschedule", prepared.review, "rescheduleCardToken", "rescheduled"],
+  ["cancellation", preparedCancellation.review, "cancellationCardToken", "cancelled"],
+  ["appointment", preparedBooking.review, "bookingCardToken", "outcome_uncertain"],
+] as const)("offers a separate calendar action for %s only after %s is confirmed (%s, %s)", async (action, review, tokenKey, outcome) => {
+  const calendar = calendarOffer(review, "demo", Date.now());
   const response = {
     structuredContent: { confirmationMode: "card" },
-    _meta: { appointmentCard: { proposalId: "demo", review: prepared.review, expiresAt: new Date(Date.now() + 60_000).toISOString() },
-      rescheduleCardToken: "test-approval-token" },
+    _meta: { appointmentCard: { proposalId: "demo", review, calendar, expiresAt: new Date(Date.now() + 60_000).toISOString() },
+      [tokenKey]: "test-approval-token" },
   };
   type WidgetState = { privateContent: { proposalId: string; state: string } };
   let widgetState: WidgetState | undefined;
-  const calls: string[] = [];
-  function open() {
-    const onClick = vi.fn<(event: { isTrusted: boolean }) => Promise<void>>();
-    const get = new Map<string, { hidden: boolean; disabled: boolean; textContent: string }>();
+  type Request = { id?: number; method: string; params?: unknown };
+  const calls: Request[] = [];
+  function open(rejectMessage = false) {
+    const elements = new Map<string, { hidden: boolean; disabled: boolean; textContent: string; value: string }>();
+    const clicks = new Map<string, (event: { isTrusted: boolean }) => Promise<void>>();
     const getElementById = (id: string) => {
-      if (!get.has(id)) get.set(id, { hidden: false, disabled: true, textContent: "",
-        ...{ addEventListener: (_: string, callback: typeof onClick) => onClick.mockImplementation(callback) } });
-      return get.get(id);
+      if (!elements.has(id)) elements.set(id, { hidden: ["calendar", "calendar-file", "calendar-copy"].includes(id),
+        disabled: id === "confirm", textContent: "", value: "",
+        ...{ addEventListener: (_: string, callback: (event: { isTrusted: boolean }) => Promise<void>) => clicks.set(id, callback) } });
+      return elements.get(id)!;
     };
     let receive: (event: object) => void = () => {};
-    const parent = { postMessage(message: { id?: number; method: string }) {
-      if (message.method === "tools/call") calls.push(message.method);
+    const parent = { postMessage(message: Request) {
+      calls.push(message);
       if (!message.id) return;
-      queueMicrotask(() => receive({ source: parent, origin: "https://chatgpt.com", data: { jsonrpc: "2.0", id: message.id,
-        result: { structuredContent: { state: "rescheduled" } } } }));
+      const result = message.method === "ui/initialize" ? { hostCapabilities: { downloadFile: {} } } :
+        message.method === "ui/message" ? { isError: rejectMessage } : { structuredContent: { state: outcome } };
+      queueMicrotask(() => receive({ source: parent, origin: "https://chatgpt.com",
+        data: { jsonrpc: "2.0", id: message.id, result } }));
     } };
-    runInNewContext(appointmentCard("reschedule").markup.match(/<script>([\s\S]*)<\/script>/)![1], {
+    runInNewContext(appointmentCard(action).markup.match(/<script>([\s\S]*)<\/script>/)![1], {
       window: { parent, openai: { widgetState, setWidgetState: (state: WidgetState) => { widgetState = state; } },
         addEventListener: (_: string, callback: typeof receive) => { receive = callback; } },
       document: { getElementById }, ResizeObserver: class { observe() {} }, setTimeout, clearTimeout,
     });
     receive({ source: parent, origin: "https://chatgpt.com",
       data: { jsonrpc: "2.0", method: "ui/notifications/tool-result", params: response } });
-    return { getElementById, onClick };
+    return { get: getElementById, click: (id: string) => clicks.get(id)!({ isTrusted: true }) };
   }
   const card = open();
-  expect(card.getElementById("confirm")?.disabled).toBe(false);
-  await card.onClick({ isTrusted: true });
-  expect(widgetState).toEqual({ privateContent: { proposalId: "demo", state: "rescheduled" } });
-  const restored = open();
-  expect(restored.getElementById("confirm")).toMatchObject({ hidden: true, disabled: true });
-  expect(restored.getElementById("status")?.textContent).toContain("Перенос подтверждён");
-  expect(calls).toEqual(["tools/call"]);
+  expect(card.get("calendar").hidden).toBe(true);
+  await card.click("calendar-chat");
+  await card.click("confirm");
+  expect(widgetState).toEqual({ privateContent: { proposalId: "demo", state: outcome } });
+  const restored = open(true);
+  expect(restored.get("confirm")).toMatchObject({ hidden: true, disabled: true });
+  const confirmed = outcome !== "outcome_uncertain";
+  expect(restored.get("calendar").hidden).toBe(!confirmed);
+  expect(calls.filter(c => c.method === "ui/message" || c.method === "ui/download-file")).toHaveLength(0);
+  await restored.click("calendar-chat");
+  if (confirmed) {
+    expect(restored.get("calendar-copy")).toMatchObject({ hidden: false, value: calendar.prompt });
+    await card.click("calendar-chat");
+    expect(calls.filter(c => c.method === "ui/message")).toHaveLength(2);
+    expect(card.get("calendar-status").textContent).toContain("передан в чат");
+    expect(card.get("calendar-file").hidden).toBe(action !== "appointment");
+    if (action === "appointment") {
+      await card.click("calendar-file");
+      expect(calls.find(c => c.method === "ui/download-file")?.params).toMatchObject({
+        contents: [{ resource: { mimeType: "text/calendar", text: calendar.file } }],
+      });
+    }
+  } else {
+    expect(calls.filter(c => c.method === "ui/message")).toHaveLength(0);
+  }
+  expect(calls.filter(c => c.method === "tools/call")).toHaveLength(1);
+});
+
+it("exports an importable private booking with byte-folded text and offset-aware UTC times", () => {
+  const review = { ...preparedBooking.review, clinic: "א".repeat(50) + ";,\\\r\nATTENDEE:test", doctor: "Private doctor" };
+  const { file, prompt } = calendarOffer(review, "same-card", 0);
+  const lines = file!.trimEnd().split("\r\n");
+  expect(lines.every(line => Buffer.byteLength(line) <= 75)).toBe(true);
+  expect(lines).toContain("UID:same-card@meuhedet-mcp.invalid");
+  expect(lines).toContain("DTSTART:20270315T064500Z");
+  expect(lines).toContain("DTEND:20270315T070000Z");
+  expect(file!.replace(/\r\n /g, "")).toContain("א".repeat(50) + "\\;\\,\\\\\\nATTENDEE:test");
+  expect(lines.some(line => line.startsWith("ATTENDEE:"))).toBe(false);
+  expect(file + prompt).not.toMatch(/Private doctor|Dermatology|2_demo/);
 });
 
 it.each([

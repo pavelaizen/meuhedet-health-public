@@ -22,6 +22,8 @@ The server must be connected to an MCP Apps host before the component can render
 
 Native host rendering remains unverified; protocol tests use synthetic credentials and an in-memory MCP connection. The standalone browser login and dashboard lab read have completed a live authenticated run; this does not establish completeness or validate every API reader.
 
+After Meuhedet verifies a booking, move or cancellation, the card offers a separate action for the user's preferred calendar. Pressing it asks the chat to use a connected calendar or help with a manual change. For a new booking, hosts with file download support also offer a local iCalendar file with the appointment time and clinic. Importing a file creates a snapshot. Moving or removing a saved event requires access to that calendar or editing it manually.
+
 ## Setup
 
 Build the project from a local checkout, have the agent initiate local browser sign-in, then configure your MCP client to launch the built file:

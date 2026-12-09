@@ -7,11 +7,12 @@ import { MeuhedetAppointmentClient, MeuhedetError, ReauthenticationRequired, Ups
 import type { AppointmentToolsOptions } from "./appointment-tools";
 import type { BookingJournal } from "./booking-journal";
 import { appointmentCard } from "./appointment-card";
+import { calendarOffer, type CalendarReview } from "./appointment-calendar";
 
 const approvalSchema = z.object({ approve: z.boolean() }).strict();
 const providerId = z.string().regex(scheduledProviderIdPattern);
 const time = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/);
-interface PreparedChange<Choice> { choice: Choice; claimKey: string; review: object; }
+interface PreparedChange<Choice> { choice: Choice; claimKey: string; review: CalendarReview; }
 interface Proposal<Prepared> {
   prepared: Prepared;
   authenticatedAt: string;
@@ -63,7 +64,7 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
     ? appointmentCard(name) : undefined;
   if (card) {
     const mimeType = "text/html;profile=mcp-app";
-    for (const [label, uri] of [["card", card.uri], ["previous-card", card.previousUri]]) {
+    for (const [label, uri] of [["card", card.uri], ["v2-card", card.v2Uri], ["previous-card", card.previousUri]]) {
       server.registerResource("meuhedet-" + name + "-" + label, uri, { mimeType }, async () => ({
         contents: [{ uri, mimeType, text: card.markup, _meta: {
           ui: { prefersBorder: true, csp: { connectDomains: [], resourceDomains: [] } },
@@ -123,7 +124,7 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
     const details = { proposalId, review: prepared.review, expiresAt: new Date(expiresAt).toISOString() };
     if (card && cardToken) return {
       ...output({ confirmationMode: "card", appointmentChanged: false, instruction: cardInstruction }),
-      _meta: { appointmentCard: details, [card.tokenKey]: cardToken },
+      _meta: { appointmentCard: { ...details, calendar: calendarOffer(prepared.review, proposalId, now()) }, [card.tokenKey]: cardToken },
     };
     return output({ ...details, appointmentChanged: false });
   })));
@@ -150,7 +151,10 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
       } catch {
         outcome = "outcome_uncertain";
       }
-      return output(outcome === "rescheduled" || outcome === "cancelled" || outcome === "booked" ? { state: outcome, review: fresh.review } : {
+      return output(outcome === "rescheduled" || outcome === "cancelled" || outcome === "booked" ? {
+        state: outcome, review: fresh.review,
+        instruction: "Offer to add, update or remove this event in the user's preferred calendar. Wait for their choice. Resolve ambiguous matches with the user.",
+      } : {
         state: outcome, instruction: "Read the appointment calendar. Do not automatically repeat this attempt.",
       });
     });

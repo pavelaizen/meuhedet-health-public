@@ -12,7 +12,8 @@ const cardLabels = {
 
 export function appointmentCard(action: keyof typeof cardLabels) {
   const labels = cardLabels[action];
-  const uri = `ui://meuhedet/${action}-v2.html`;
+  const uri = `ui://meuhedet/${action}-v3.html`;
+  const v2Uri = `ui://meuhedet/${action}-v2.html`;
   const previousUri = `ui://meuhedet/${action}-v1.html`;
   const tool = `meuhedet_confirm_${action}_card`;
   const markup = `
@@ -30,6 +31,8 @@ export function appointmentCard(action: keyof typeof cardLabels) {
   dd { font-weight: 600; font-variant-numeric: tabular-nums; }
   button { min-height: 44px; padding: 8px 14px; border: 1px solid light-dark(#20543d, #9bd0ac); border-radius: 8px;
     background: light-dark(#20543d, #9bd0ac); color: light-dark(white, #142a1b); font: inherit; font-weight: 600; }
+  #calendar { margin-top: 12px; }
+  #calendar-copy { width: 100%; box-sizing: border-box; }
   button:disabled { opacity: .6; }
 </style>
 <section id="card" lang="ru" aria-labelledby="title" hidden>
@@ -45,6 +48,12 @@ export function appointmentCard(action: keyof typeof cardLabels) {
   <p id="clinicNotice" hidden>Для консультации по родинкам Meuhedet рекомендует очный визит.</p>
   <button id="confirm" type="button" disabled>${labels.button}</button>
   <p id="status" role="status" aria-live="polite"></p>
+  <div id="calendar" hidden>
+    <button type="button" id="calendar-chat">${action === "appointment" ? "Добавить в мой календарь" : action === "reschedule" ? "Перенести в моём календаре" : "Удалить из моего календаря"}</button>
+    <button type="button" id="calendar-file" hidden>Скачать .ics</button>
+    <p id="calendar-status" aria-live="polite"></p>
+    <textarea id="calendar-copy" aria-label="Запрос для чата" rows="4" readonly hidden></textarea>
+  </div>
 </section>
 <script>
   const card = document.getElementById("card");
@@ -57,6 +66,13 @@ export function appointmentCard(action: keyof typeof cardLabels) {
   const expired = "Срок подтверждения истёк. Запросите новое предложение.";
   const uncertain = "Операция не подтверждена. Проверьте записи в Meuhedet перед повторной попыткой.";
   let nextId = 0, proposal, used = false, expiryTimer, origin = "*";
+
+  let calendarOffer, downloadable = false;
+  const calendarPanel = document.getElementById("calendar");
+  const chatButton = document.getElementById("calendar-chat");
+  const fileButton = document.getElementById("calendar-file");
+  const calendarStatus = document.getElementById("calendar-status");
+  const copyText = document.getElementById("calendar-copy");
 
   function send(data) {
     window.parent.postMessage({ jsonrpc: "2.0", ...data }, origin);
@@ -84,6 +100,8 @@ export function appointmentCard(action: keyof typeof cardLabels) {
     confirmButton.hidden = true;
     if (state === labels.outcome) {
       statusText.textContent = labels.success;
+      calendarPanel.hidden = !calendarOffer;
+      fileButton.hidden = !(downloadable && calendarOffer?.file);
       document.getElementById("current-label").textContent = "Прежняя запись по Израилю";
       document.getElementById("target-label").textContent = "Подтверждённая запись по Израилю";
     } else if (state === "old_appointment_observed") {
@@ -95,6 +113,7 @@ export function appointmentCard(action: keyof typeof cardLabels) {
     const details = _meta?.appointmentCard ?? data;
     if (used || data?.confirmationMode !== "card" || !details?.review) return;
     const review = details.review;
+    calendarOffer = details.calendar;
     document.getElementById("provider").textContent = review.doctor;
     document.getElementById("clinic").textContent = review.clinic;
     const specialization = document.getElementById("specialization");
@@ -151,6 +170,8 @@ export function appointmentCard(action: keyof typeof cardLabels) {
     } else if (data.method === "ui/notifications/tool-result") {
       render(data.params);
     } else if (data.method === "ui/resource-teardown") {
+      calendarOffer = undefined;
+      calendarPanel.hidden = true;
       proposal = undefined;
       confirmButton.disabled = true;
       clearTimeout(expiryTimer);
@@ -185,9 +206,37 @@ export function appointmentCard(action: keyof typeof cardLabels) {
     }).catch(() => {});
   });
 
+  chatButton.addEventListener("click", async event => {
+    if (!event.isTrusted || calendarPanel.hidden || chatButton.disabled || !calendarOffer) return;
+    chatButton.disabled = true;
+    try {
+      const answer = await request("ui/message", { role: "user", content: [{ type: "text", text: calendarOffer.prompt }] });
+      if (answer?.isError) throw new Error("Message declined");
+      calendarStatus.textContent = "Запрос передан в чат. Результат изменения календаря появится в разговоре.";
+    } catch {
+      calendarStatus.textContent = "Можно скопировать запрос и отправить его в чат.";
+      copyText.value = calendarOffer.prompt;
+      copyText.hidden = false;
+    }
+  });
+
+  fileButton.addEventListener("click", async event => {
+    if (!event.isTrusted || calendarPanel.hidden || fileButton.hidden || fileButton.disabled || !calendarOffer?.file) return;
+    fileButton.disabled = true;
+    try {
+      const result = await request("ui/download-file", { contents: [{ type: "resource",
+        resource: { uri: "file:///appointment.ics", mimeType: "text/calendar", text: calendarOffer.file } }] });
+      if (result?.isError) throw new Error("Download declined");
+      calendarStatus.textContent = "Откройте файл в своём календаре и сохраните событие.";
+    } catch { calendarStatus.textContent = "Скачивание не удалось. Запросите добавление через чат."; }
+    finally { fileButton.disabled = false; }
+  });
+
   if (window.parent !== window) {
     request("ui/initialize", { appInfo: { name: "meuhedet-${action}", version: "1.0.0" },
-      appCapabilities: {}, protocolVersion: "2026-01-26" }).then(() => {
+      appCapabilities: {}, protocolVersion: "2026-01-26" }).then(result => {
+      downloadable = !!result?.hostCapabilities?.downloadFile;
+      fileButton.hidden = calendarPanel.hidden || !(downloadable && calendarOffer?.file);
       send({ method: "ui/notifications/initialized" });
       const saved = window.openai?.toolResponseMetadata?.mcp_tool_result;
       if (saved?.structuredContent && saved?._meta?.[labels.tokenKey]) render(saved);
@@ -201,5 +250,5 @@ export function appointmentCard(action: keyof typeof cardLabels) {
     });
   }
 </script>`;
-  return { uri, previousUri, tool, markup, tokenKey: labels.tokenKey };
+  return { uri, v2Uri, previousUri, tool, markup, tokenKey: labels.tokenKey };
 }
