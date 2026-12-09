@@ -209,11 +209,13 @@ it("binds a card confirmation to the exact proposal and conversation without exp
 });
 
 it.each([
-  ["appointment", preparedBooking.review, "bookingCardToken", "booked"],
-  ["reschedule", prepared.review, "rescheduleCardToken", "rescheduled"],
-  ["cancellation", preparedCancellation.review, "cancellationCardToken", "cancelled"],
-  ["appointment", preparedBooking.review, "bookingCardToken", "outcome_uncertain"],
-] as const)("offers a separate calendar action for %s only after %s is confirmed (%s, %s)", async (action, review, tokenKey, outcome) => {
+  ["appointment", preparedBooking.review, "bookingCardToken", "booked", "ChatGPT"],
+  ["appointment", preparedBooking.review, "bookingCardToken", "booked", "standard"],
+  ["reschedule", prepared.review, "rescheduleCardToken", "rescheduled", "ChatGPT"],
+  ["cancellation", preparedCancellation.review, "cancellationCardToken", "cancelled", "ChatGPT"],
+  ["appointment", preparedBooking.review, "bookingCardToken", "outcome_uncertain", "ChatGPT"],
+] as const)("offers a separate calendar action for %s only after %s is confirmed (%s, %s, %s)", async (action, review, tokenKey, outcome, host) => {
+  const origin = host === "ChatGPT" ? "https://chatgpt.com" : "https://host.example";
   const calendar = calendarOffer(review, "demo", Date.now());
   const response = {
     structuredContent: { confirmationMode: "card" },
@@ -239,15 +241,15 @@ it.each([
       if (!message.id) return;
       const result = message.method === "ui/initialize" ? { hostCapabilities: { downloadFile: {} } } :
         message.method === "ui/message" ? { isError: rejectMessage } : { structuredContent: { state: outcome } };
-      queueMicrotask(() => receive({ source: parent, origin: "https://chatgpt.com",
+      queueMicrotask(() => receive({ source: parent, origin,
         data: { jsonrpc: "2.0", id: message.id, result } }));
     } };
     runInNewContext(appointmentCard(action).markup.match(/<script>([\s\S]*)<\/script>/)![1], {
-      window: { parent, openai: { widgetState, setWidgetState: (state: WidgetState) => { widgetState = state; } },
+      window: { parent, ...(host === "ChatGPT" ? { openai: { widgetState, setWidgetState: (state: WidgetState) => { widgetState = state; } } } : {}),
         addEventListener: (_: string, callback: typeof receive) => { receive = callback; } },
       document: { getElementById }, ResizeObserver: class { observe() {} }, setTimeout, clearTimeout,
     });
-    receive({ source: parent, origin: "https://chatgpt.com",
+    receive({ source: parent, origin,
       data: { jsonrpc: "2.0", method: "ui/notifications/tool-result", params: response } });
     return { get: getElementById, click: (id: string) => clicks.get(id)!({ isTrusted: true }) };
   }
@@ -255,6 +257,15 @@ it.each([
   expect(card.get("calendar").hidden).toBe(true);
   await card.click("calendar-chat");
   await card.click("confirm");
+  if (host === "standard") {
+    expect(widgetState).toBeUndefined();
+    expect(card.get("confirm")).toMatchObject({ hidden: true, disabled: true });
+    expect(card.get("calendar").hidden).toBe(false);
+    await card.click("calendar-chat");
+    expect(calls.filter(c => c.method === "tools/call")).toHaveLength(1);
+    expect(calls.filter(c => c.method === "ui/message")).toHaveLength(1);
+    return;
+  }
   expect(widgetState).toEqual({ privateContent: { proposalId: "demo", state: outcome } });
   const restored = open(true);
   expect(restored.get("confirm")).toMatchObject({ hidden: true, disabled: true });

@@ -24,6 +24,16 @@ Native host rendering remains unverified; protocol tests use synthetic credentia
 
 After Meuhedet verifies a booking, move or cancellation, the card offers a separate action for the user's preferred calendar. Pressing it asks the chat to use a connected calendar or help with a manual change. For a new booking, hosts with file download support also offer a local iCalendar file with the appointment time and clinic. Importing a file creates a snapshot. Moving or removing a saved event requires access to that calendar or editing it manually.
 
+## Hosting the cards in another chat client
+
+The independent `@meuhedet/cards` workspace contains the appointment and SMS views. The built package exposes them at `meuhedet-health/cards`. They can run with a browser adapter supplied by another client. The views receive plain appointment and sign-in data, display the form, and forward the user's actions to that adapter.
+
+Import `renderAppointmentCard(action, hostScript)` or `renderSignInCard(hostScript)`. Supply trusted application code defining `connectAppointmentCard` or `connectSignInCard` according to the exported TypeScript contracts. Deliver the initial data during `start`. Handle confirmations and SMS through a private, authenticated backend. Keep capability tokens and credentials out of conversation messages. A host can omit widget-state persistence by returning `undefined` from `savedState` and using a no-op `saveState`. Advertise file download support only when the host implements it.
+
+For MCP Apps, `packages/mcp/src/appointment-card.ts` and `sign-in-component.ts` supply these adapters, translate tool results, and invoke the registered app-only tools. The shared protocol bridge is in `card-host.ts`. ChatGPT-specific compatibility lives in `chatgpt-host.ts`. The server owns the session, validates approvals, and executes operations.
+
+An embedding that uses the HTTP handler can import `createMeuhedetHttpMcp` from `meuhedet-health/mcp` and supply `approvalScope`. Derive this opaque scope from the authenticated host, user and conversation on every request. Return `undefined` if that binding is unavailable. The existing ChatGPT tunnel uses its own scope resolver by default. The host must support MCP Apps to render the buttons and private SMS form, including app-only tool calls. Calendar downloads depend on the host's advertised file-download capability. Without widget state support a live card can display the outcome, but reopening the card may lose its displayed status.
+
 ## Setup
 
 Build the project from a local checkout, have the agent initiate local browser sign-in, then configure your MCP client to launch the built file:

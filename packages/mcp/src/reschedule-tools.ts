@@ -1,3 +1,4 @@
+import { cardResourceMetadata, cardToolMetadata } from "./card-host";
 import { randomBytes, randomUUID } from "node:crypto";
 import { acceptedContent, inputRequired, inputResponse, type CallToolResult, type McpServer, type ServerContext } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
@@ -66,10 +67,7 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
     const mimeType = "text/html;profile=mcp-app";
     for (const [label, uri] of [["card", card.uri], ["v2-card", card.v2Uri], ["previous-card", card.previousUri]]) {
       server.registerResource("meuhedet-" + name + "-" + label, uri, { mimeType }, async () => ({
-        contents: [{ uri, mimeType, text: card.markup, _meta: {
-          ui: { prefersBorder: true, csp: { connectDomains: [], resourceDomains: [] } },
-          "openai/widgetDescription": cardInstruction,
-        } }],
+        contents: [{ uri, mimeType, text: card.markup, _meta: cardResourceMetadata(cardInstruction) }],
       }));
     }
   }
@@ -104,7 +102,7 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
     description: change.prepareDescription + (card ? " For confirmationMode=card: " + cardInstruction : ""),
     inputSchema: change.schema,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-    ...(card ? { _meta: { ui: { resourceUri: card.uri }, "openai/outputTemplate": card.uri } } : {}),
+    ...(card ? { _meta: cardToolMetadata(card.uri) } : {}),
   }, (choice, ctx) => safe(() => options.serialize(async () => {
     const scope = options.approvalScope(ctx);
     if (enableExecution && !scope) throw new UpstreamError(upper + "_APPROVAL_SCOPE_UNAVAILABLE");

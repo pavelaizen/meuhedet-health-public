@@ -1,3 +1,4 @@
+import { cardResourceMetadata, cardToolMetadata } from "./card-host";
 import { randomUUID } from "node:crypto";
 import type { McpServer, CallToolResult, ServerContext } from "@modelcontextprotocol/server";
 import { MeuhedetAuth, MeuhedetError, type MeuhedetSession } from "@meuhedet/core";
@@ -148,13 +149,13 @@ export function registerSignIn(server: McpServer, runtime: ReturnType<typeof cre
 }) {
   server.registerResource("meuhedet-sign-in", RESOURCE, { mimeType: "text/html;profile=mcp-app" }, async () => ({
     contents: [{ uri: RESOURCE, mimeType: "text/html;profile=mcp-app", text: signInComponent,
-      _meta: { ui: { prefersBorder: true, csp: { connectDomains: [], resourceDomains: [] } } } }],
+      _meta: cardResourceMetadata() }],
   }));
   server.registerTool("meuhedet_sign_in", {
     description: "Open the private Meuhedet sign-in card in the current chat. Opening the card sends no SMS. The user requests a code and enters it in the card. Never ask for an SMS code in a chat message or call the app-only action tool.",
     inputSchema: z.object({}).strict(),
     annotations: { readOnlyHint: runtime.savedProfileOnly === true, destructiveHint: false, openWorldHint: false },
-    _meta: { ui: { resourceUri: RESOURCE }, "openai/outputTemplate": RESOURCE },
+    _meta: cardToolMetadata(RESOURCE),
   }, (_, ctx) => options.serialize(() => runtime.start(options.scope(ctx))));
   server.registerTool("meuhedet_sign_in_action", {
     description: "Private action for the Meuhedet sign-in card. Available only to the app.",

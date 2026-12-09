@@ -171,24 +171,26 @@ it("forgets saved details and requires new credentials before requesting SMS", a
   expect(f.auth.beginLogin).not.toHaveBeenCalled();
 });
 
-it("renews a saved profile across HTTP requests with a conversation-bound hidden capability", async () => {
+it.each(["ChatGPT", "custom host"])("binds the HTTP sign-in flow to a conversation in %s", async host => {
   const details = { username: "123456789", mobilePhoneNumber: "0521234567" };
   const session = { provider: "meuhedet", version: 1, authenticatedAt: "2026-01-01", cookies: {} } as unknown as MeuhedetSession;
   const save = vi.fn(async () => {});
   const beginLogin = vi.fn(async () => ({ id: "demo-challenge" }));
   const completeLogin = vi.fn(async () => session);
+  let chat = "demo-chat", identity = "demo-user";
+  const customScope = () => identity ? JSON.stringify([identity, chat]) : undefined;
   const http = createMeuhedetHttpMcp({ inChatSignIn: true,
+    approvalScope: host === "custom host" ? customScope : undefined,
     store: { load: async () => null, save, delete: async () => {} },
     profileStore: { load: async () => details, save: async () => {}, delete: async () => {} },
     createAuth: () => ({ beginLogin, completeLogin, cancelLogin: async () => {} }),
   });
-  let chat = "demo-chat", identity = "demo-user";
   const transport = new StreamableHTTPClientTransport(new URL("http://localhost/mcp"), {
     fetch: async (input, init) => {
       const request = new Request(input, init);
       if (request.method !== "POST") return http.handler.fetch(request);
       const body = await request.json();
-      if (body.method === "tools/call" && identity) body.params._meta = {
+      if (host === "ChatGPT" && body.method === "tools/call" && identity) body.params._meta = {
         ...body.params._meta, "openai/subject": identity, "openai/organization": "demo-org", "openai/session": chat,
       };
       return http.handler.fetch(new Request(request.url, { method: request.method, headers: request.headers, body: JSON.stringify(body) }));

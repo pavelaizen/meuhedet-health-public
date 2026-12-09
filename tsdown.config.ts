@@ -8,6 +8,7 @@ import { defineConfig } from "tsdown";
 export default defineConfig({
   entry: {
     index: "packages/core/src/index.ts",
+    cards: "packages/cards/src/index.ts",
     cli: "packages/cli/src/main.ts",
     mcp: "packages/mcp/src/public.ts",
   },

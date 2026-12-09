@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage } from "node:http";
+import { chatGptApprovalScope } from "./chatgpt-host";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { createMcpHandler } from "@modelcontextprotocol/server";
@@ -8,13 +9,8 @@ const maxBodyBytes = 64 * 1024;
 const mcpUrl = "http://localhost/mcp";
 
 export function createMeuhedetHttpMcp(options: McpOptions = {}) {
-  const scope: NonNullable<McpOptions["approvalScope"]> = ctx => {
-    const fields = ["openai/organization", "openai/subject", "openai/session"].map(key => ctx.mcpReq._meta?.[key]);
-    if (fields.some(value => typeof value !== "string" || !value || value.length > 512)) return undefined;
-    return JSON.stringify(fields);
-  };
   const config: McpOptions = { ...options, readOnly: true, allowBooking: false,
-    allowReschedule: options.allowReschedule === true, previewReschedule: true, approvalScope: scope };
+    allowReschedule: options.allowReschedule === true, previewReschedule: true, approvalScope: options.approvalScope ?? chatGptApprovalScope };
   const account = createAccountRuntime(config);
   const handler = createMcpHandler(() => createMeuhedetMcpServer(config, account), { maxRequestBodySize: maxBodyBytes });
   return { handler, close: account.close };

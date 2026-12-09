@@ -9,6 +9,7 @@
   },
   "type": "module",
   "dependencies": {
+    "@meuhedet/cards": "0.1.0",
     "@meuhedet/cli": "0.1.0",
     "@meuhedet/core": "0.1.0",
     "@modelcontextprotocol/server": "2.4.0",

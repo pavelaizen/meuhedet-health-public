@@ -1,0 +1,46 @@
+/** Values exchanged between the appointment view and its trusted browser adapter. */
+export interface AppointmentView {
+  proposalId: string;
+  expiresAt: string;
+  approvalToken?: string;
+  review: {
+    doctor: string; clinic: string; specialization?: string;
+    currentTime?: string; newTime?: string; endTime?: string; fromTime?: string; toTime?: string;
+    referralRequiredForFirstVisit?: boolean; preferClinicForMoles?: boolean;
+  };
+  calendar?: { prompt: string; file?: string };
+}
+
+interface CardState { proposalId: string; state: string }
+
+/** Deliver the initial view in start(), after the card has installed its handlers. */
+export type ConnectAppointmentCard = (events: {
+  render(view: AppointmentView): void;
+  teardown(): void;
+}) => {
+  start(element: HTMLElement, ready: (canDownload: boolean) => void): Promise<void>;
+  confirm(proposal: { proposalId: string; approvalToken: string }): Promise<{ state?: string; error?: { code: string } }>;
+  savedState(): CardState | undefined;
+  saveState(state: CardState): void;
+  reportOutcome(state: string, text: string): Promise<unknown>;
+  sendMessage(text: string): Promise<void>;
+  downloadCalendar(text: string): Promise<void>;
+};
+
+export interface SignInView {
+  state: "credentials" | "otp" | "working" | "complete" | "cancelled" | "expired" | "failed";
+  error?: { code: string };
+  flowId?: string;
+  hasSavedDetails?: boolean;
+  savedProfileOnly?: boolean;
+}
+export type ConnectSignInCard = (render: (view: SignInView) => void) => {
+  start(element: HTMLElement): Promise<void>;
+  act(input: {
+    flowId: string;
+    action: "credentials" | "saved" | "otp" | "cancel" | "forget" | "state";
+    username?: string;
+    mobilePhoneNumber?: string;
+    code?: string;
+  }): Promise<SignInView>;
+};
