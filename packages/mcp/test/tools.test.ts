@@ -240,6 +240,10 @@ it("exposes only the owner's referral summaries, prescription details and doctor
   await client.connect(clientTransport);
   try {
     const name = "meuhedet_prepare_family_doctor_request";
+    const tool = (await client.listTools()).tools.find(tool => tool.name === name);
+    const draftSchema = tool?.inputSchema.properties?.draft;
+    expect(draftSchema).toMatchObject({ type: "string", maxLength: 200 });
+    expect(draftSchema).not.toHaveProperty("pattern");
     const draft = "אבג 1".repeat(40);
     expect((await client.callTool({ name, arguments: { draft } })).structuredContent)
       .toEqual({ doctors: [], draft, sent: false });

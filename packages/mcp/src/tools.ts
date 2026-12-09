@@ -294,7 +294,8 @@ export function createMeuhedetMcpServer(options: McpOptions = {}, runtime?: Retu
     }, pageResult => pageResult));
     server.registerTool("meuhedet_prepare_family_doctor_request", {
       description: "Prepare a family-doctor request for the signed-in patient and check Meuhedet recipient availability. Draft up to 200 characters including spaces, using only letters, digits and spaces. Return the unsent draft. When available the patient selects the doctor, reviews and sends in the official form. Report the portal's reason when unavailable. Never report a draft as sent.",
-      inputSchema: z.object({ draft: z.string().trim().min(1).max(200).regex(/^[\p{L}\p{Nd} ]+$/u, "Use only letters, digits and spaces.").optional() }).strict(),
+      inputSchema: z.object({ draft: z.string().trim().min(1).max(200)
+        .refine(value => /^[\p{L}\p{Nd} ]+$/u.test(value), "Use only letters, digits and spaces.").optional() }).strict(),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     }, ({ draft }) => read(async client => {
       if (!client.familyDoctorRequest) throw new MeuhedetError("REQUEST_UNAVAILABLE", "Request unavailable.");
