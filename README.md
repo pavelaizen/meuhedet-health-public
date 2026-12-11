@@ -58,6 +58,15 @@ Configure your MCP host to launch the following command, replacing the path with
 
 For private HTTP, enable the required operations individually with `MEUHEDET_HTTP_BOOKING`, `MEUHEDET_HTTP_RESCHEDULE` and `MEUHEDET_HTTP_CANCELLATION` set to `1`. Use `MEUHEDET_HTTP_APPOINTMENT_CARDS=1` for card confirmation in compatible hosts without form elicitation, or `MEUHEDET_HTTP_RESCHEDULE_CARD=1` for move cards alone. See [appointment setup](docs/APPOINTMENTS.md#transfer-an-existing-visit) and the [Linux deployment guide](deploy/mini/README.md).
 
+### Connect ChatGPT through Secure MCP Tunnel
+
+Verified on December 11, 2026, in a personal ChatGPT Free workspace. ChatGPT connected to the private plugin and displayed the Meuhedet sign-in card. After SMS sign-in, the server saved the session and successfully read appointment history.
+
+1. In OpenAI Platform, create a Secure MCP Tunnel and associate it with the intended ChatGPT workspace. Create a restricted runtime API key with **Tunnels → Read and Use**. [OpenAI tunnel guide](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
+2. On your private host, give the server and tunnel client access to a private `/run/tunnel` directory and set `MEUHEDET_CONFIG_DIR` to a dedicated session directory. Set `MEUHEDET_HTTP_SIGN_IN=1` and `MEUHEDET_HTTP_SIGN_IN_ALLOW_ENROLLMENT=1` for first-time sign-in in chat. Start `node dist/cli.js mcp --reschedule-http`. Run `tunnel-client` with the tunnel ID and runtime key, pointing it to `url=http://localhost/mcp,channel=main,unix-socket=/run/tunnel/meuhedet-mcp.sock`. The client connects outbound to OpenAI.
+3. In **ChatGPT → Plugins → Add → Add custom MCP server**, select **Tunnel**, enter the ID, and create and connect the plugin. Use **No authentication** for the local Unix socket setup with access restricted to the intended workspace.
+4. Open the plugin in a chat and ask it to show the Meuhedet sign-in card. Enter your account details and the SMS code in the card.
+
 ### Sign-in and account scope
 
 The server uses one local Meuhedet session. In a compatible MCP Apps host, `meuhedet_sign_in` opens a private card where the user requests and enters the SMS code. Set `MEUHEDET_HTTP_SIGN_IN=1` for a private HTTP sign-in card. In a dedicated single-user deployment, `MEUHEDET_HTTP_SIGN_IN_ALLOW_ENROLLMENT=1` also lets the user create the first profile from that card. After reauthentication, a compatible host can continue the pending request from the card. Other options include interactive terminal login, the local browser form and importing your own serialized session. The optional keepalive (`MEUHEDET_SESSION_KEEPALIVE=1` in read-only or private HTTP modes) can keep an active session in use. Meuhedet may still require a fresh sign-in.
