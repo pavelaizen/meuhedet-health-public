@@ -1,13 +1,13 @@
 import { runInNewContext } from "node:vm";
 import { expect, it, vi } from "vitest";
-import { renderAppointmentCard, renderSignInCard, type ConnectAppointmentCard, type ConnectSignInCard } from "../src/index";
+import { renderAppointmentCard, renderSignInCard, type AppointmentView, type ConnectAppointmentCard, type ConnectSignInCard } from "../src/index";
 
 function mount(markup: string, adapter: object) {
   const elements = new Map<string, { hidden: boolean; textContent: string; disabled: boolean }>();
   const handlers = new Map<string, (event: { isTrusted: boolean; preventDefault(): void }) => Promise<void>>();
   function getElementById(id: string) {
     if (!elements.has(id)) elements.set(id, {
-      hidden: false, textContent: "", disabled: false,
+      hidden: new RegExp(`id="${id}"[^>]*\\shidden(?:\\s|>)`).test(markup), textContent: "", disabled: false,
       ...{ addEventListener(event: string, fn: never) { handlers.set(id + ":" + event, fn); },
         focus() {}, reset() {}, replaceChildren() {} },
     });
@@ -38,6 +38,52 @@ it.each([["appointment", "booked"], ["reschedule", "rescheduled"], ["cancellatio
     expect(view.element("status").textContent).toContain("Meuhedet");
   });
 
+it("restores the replacement and offers the calendar only after both confirmations", async () => {
+  const first: AppointmentView = { proposalId: "booking", approvalToken: "booking-token", language: "en",
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    review: { doctor: "New doctor", clinic: "New clinic", fromTime: "2027-01-01T11:10:00+02:00", toTime: "2027-01-01T11:30:00+02:00" } };
+  const calendar = { prompt: "Update the existing calendar event to the new visit." };
+  const replacement: AppointmentView = { ...first, proposalId: "replacement", approvalToken: "replacement-token", calendar,
+    review: { ...first.review, oldDoctor: "Original doctor", oldClinic: "Original clinic", currentTime: "2027-01-18T10:00:00+02:00" } };
+  const confirm = vi.fn()
+    .mockResolvedValueOnce({ state: "existing_appointment", replacementCard: replacement })
+    .mockResolvedValueOnce({ state: "rescheduled" });
+  const sendMessage = vi.fn(async () => {});
+  let saved: ReturnType<ReturnType<ConnectAppointmentCard>["savedState"]>;
+  const adapter: ConnectAppointmentCard = ({ render }) => ({
+    async start(_element, ready) { ready(false); render(first); },
+    confirm, savedState: () => saved, saveState(state) { saved = state; }, async reportOutcome() {}, sendMessage, async downloadCalendar() {},
+  });
+  const markup = renderAppointmentCard("appointment", "const connectAppointmentCard = adapter;");
+  const view = mount(markup, adapter);
+  await view.perform("confirm:click");
+  expect(view.element("title").textContent).toBe("Replace this appointment?");
+  expect(view.element("current-provider").textContent).toContain("Original doctor");
+  expect(view.element("target-provider").textContent).toContain("New doctor");
+  expect(view.element("confirm").textContent).toBe("Confirm replacement");
+  expect(view.element("calendar").hidden).toBe(true);
+  await view.perform("calendar-chat:click");
+  expect(sendMessage).not.toHaveBeenCalled();
+  expect(confirm).toHaveBeenCalledOnce();
+  const reopened = mount(markup, adapter);
+  expect(reopened.element("title").textContent).toBe("Replace this appointment?");
+  expect(reopened.element("confirm").disabled).toBe(false);
+  await reopened.perform("confirm:click");
+  expect(confirm).toHaveBeenLastCalledWith({ proposalId: "replacement", approvalToken: "replacement-token" });
+  expect(reopened.element("status").textContent).toContain("replacement is confirmed");
+  expect(saved?.replacement?.view.approvalToken).toBeUndefined();
+  const afterSuccess = mount(markup, adapter);
+  expect(afterSuccess.element("confirm")).toMatchObject({ hidden: true, disabled: true });
+  expect(afterSuccess.element("status").textContent).toContain("replacement is confirmed");
+  expect(afterSuccess.element("calendar").hidden).toBe(false);
+  expect(afterSuccess.element("calendar-chat").textContent).toBe("Update my calendar");
+  expect(afterSuccess.element("calendar-file").hidden).toBe(true);
+  expect(sendMessage).not.toHaveBeenCalled();
+  await afterSuccess.perform("calendar-chat:click");
+  expect(sendMessage).toHaveBeenCalledExactlyOnceWith(calendar.prompt);
+  expect(confirm).toHaveBeenCalledTimes(2);
+});
+
 it("completes the SMS view using only its sign-in adapter", async () => {
   const act = vi.fn(async () => ({ state: "complete" as const }));
   const resume = vi.fn(async () => {});
@@ -57,6 +103,18 @@ it("completes the SMS view using only its sign-in adapter", async () => {
   await view.perform("resume:click");
   await view.perform("resume:click");
   expect(resume).toHaveBeenCalledTimes(1);
+});
+
+it("shows the keyboard hint in Russian and keeps the language after submitting the SMS code", async () => {
+  const adapter: ConnectSignInCard = render => ({
+    async start() { render({ state: "otp", flowId: "example", language: "ru" }); },
+    async act() { return { state: "complete" }; },
+  });
+  const view = mount(renderSignInCard("const connectSignInCard = adapter;"), adapter);
+  expect(view.element("intro").textContent).toContain("над клавиатурой");
+  expect(view.element("sign-in")).toMatchObject({ lang: "ru", dir: "ltr" });
+  await view.perform("form:submit");
+  expect(view.element("title").textContent).toBe("Аккаунт подключён");
 });
 
 it.each(["credentials", "saved"] as const)("continues after verified SMS when sign-in starts with %s", async action => {

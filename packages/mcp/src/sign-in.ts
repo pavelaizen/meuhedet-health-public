@@ -1,4 +1,4 @@
-import { cardResourceMetadata, cardToolMetadata } from "./card-host";
+import { cardLanguageInput, cardResourceMetadata, cardToolMetadata } from "./card-host";
 import { randomUUID } from "node:crypto";
 import type { McpServer, CallToolResult, ServerContext } from "@modelcontextprotocol/server";
 import { MeuhedetAuth, MeuhedetError, type MeuhedetSession } from "@meuhedet/core";
@@ -167,10 +167,13 @@ export function registerSignIn(server: McpServer, runtime: ReturnType<typeof cre
   }
   server.registerTool("meuhedet_sign_in", {
     description: "Open the private Meuhedet sign-in card in the current chat. Pass resumeRequest=true when a pending user request was blocked by authentication. Opening the card sends no SMS. The user requests a code and enters it in the card. Never ask for an SMS code in a chat message or call the app-only action tool.",
-    inputSchema: z.object({ resumeRequest: z.boolean().optional() }).strict(),
+    inputSchema: z.object({ resumeRequest: z.boolean().optional(), language: cardLanguageInput }).strict(),
     annotations: { readOnlyHint: runtime.savedProfileOnly === true, destructiveHint: false, openWorldHint: false },
     _meta: cardToolMetadata(RESOURCE),
-  }, ({ resumeRequest }, ctx) => options.serialize(() => runtime.start(options.scope(ctx), resumeRequest)));
+  }, ({ resumeRequest, language }, ctx) => options.serialize(async () => {
+    const result = await runtime.start(options.scope(ctx), resumeRequest);
+    return language ? { ...result, _meta: { ...result._meta, language } } : result;
+  }));
   server.registerTool("meuhedet_sign_in_action", {
     description: "Private action for the Meuhedet sign-in card. Available only to the app.",
     inputSchema: actionInput,

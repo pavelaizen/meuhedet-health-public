@@ -1,54 +1,39 @@
-const cardLabels = {
-  reschedule: { title: "Подтверждение переноса в Meuhedet", button: "Подтвердить перенос",
-    busy: "Проверяем запись и отправляем перенос…",
-    success: "Перенос подтверждён в календаре Meuhedet.", outcome: "rescheduled" },
-  cancellation: { title: "Подтверждение отмены в Meuhedet", button: "Подтвердить отмену",
-    busy: "Проверяем запись и отправляем отмену…",
-    success: "Запись отменена в календаре Meuhedet.", outcome: "cancelled" },
-  appointment: { title: "Подтверждение новой записи в Meuhedet", button: "Подтвердить запись",
-    busy: "Проверяем окно и отправляем запись…",
-    success: "Новая запись подтверждена в календаре Meuhedet.", outcome: "booked" },
-};
+import { appointmentActions, appointmentCopy, replacementCopy } from "./appointment-copy";
+import { cardLanguage, cardStyles } from "./presentation";
 
-export type AppointmentAction = keyof typeof cardLabels;
+export type AppointmentAction = keyof typeof appointmentActions;
 
 /** hostScript supplies the trusted browser adapter. Never pass user or remote content here. */
 export function renderAppointmentCard(action: AppointmentAction, hostScript: string): string {
-  const labels = cardLabels[action];
+  const { labels, outcome } = appointmentActions[action];
   return `
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
-  :root { color-scheme: light dark; font: 15px/1.45 system-ui, sans-serif; }
-  body { margin: 0; color: light-dark(#202720, #e8ece8); }
-  section { padding: 16px; }
-  h2, p, dl, dd { margin: 0; }
-  h2 { font-size: 17px; font-weight: 650; }
-  p { margin-top: 6px; }
-  dl { margin: 16px 0; display: grid; gap: 8px; }
-  dt { color: light-dark(#576358, #b8c3b9); }
+  ${cardStyles}
+  #provider { font-weight: 650; margin-block-start: 8px; }
+  #clinic, #specialization, dt { color: var(--card-secondary); }
+  dl { margin-block: 12px; padding: 10px 12px; display: grid; gap: 8px;
+    background: var(--card-surface); border-radius: var(--border-radius-md, 10px); }
   dd { font-weight: 600; font-variant-numeric: tabular-nums; }
-  button { min-height: 44px; padding: 8px 14px; border: 1px solid light-dark(#20543d, #9bd0ac); border-radius: 8px;
-    background: light-dark(#20543d, #9bd0ac); color: light-dark(white, #142a1b); font: inherit; font-weight: 600; }
-  #calendar { margin-top: 12px; }
-  #calendar-copy { width: 100%; box-sizing: border-box; }
-  button:disabled { opacity: .6; }
+  #confirm, #calendar { margin-block-start: 12px; }
+  #calendar-copy { width: 100%; margin-block-start: 8px; }
 </style>
 <section id="card" lang="ru" aria-labelledby="title" hidden>
-  <h2 id="title">${labels.title}</h2>
+  <h2 id="title">${labels.ru.title}</h2>
   <p id="provider" dir="auto"></p>
   <p id="specialization" dir="auto" hidden></p>
   <p id="clinic" dir="auto"></p>
   <dl>
-    <div id="existing" hidden><dt id="current-label">Текущая запись по Израилю</dt><dd id="current"></dd></div>
-    <div id="proposed" hidden><dt id="target-label">Новое время по Израилю</dt><dd id="target"></dd></div>
+    <div id="existing" hidden><dt id="current-label">Текущая запись по Израилю</dt><dd id="current-provider" dir="auto" hidden></dd><dd id="current"></dd></div>
+    <div id="proposed" hidden><dt id="target-label">Новое время по Израилю</dt><dd id="target-provider" dir="auto" hidden></dd><dd id="target"></dd></div>
   </dl>
   <p id="referral" hidden>На первый визит Meuhedet просит взять направление.</p>
   <p id="clinicNotice" hidden>Для консультации по родинкам Meuhedet рекомендует очный визит.</p>
-  <button id="confirm" type="button" disabled>${labels.button}</button>
+  <button id="confirm" class="primary" type="button" disabled>${labels.ru.button}</button>
   <p id="status" role="status" aria-live="polite"></p>
   <div id="calendar" hidden>
-    <button type="button" id="calendar-chat">${action === "appointment" ? "Добавить в мой календарь" : action === "reschedule" ? "Перенести в моём календаре" : "Удалить из моего календаря"}</button>
+    <button type="button" id="calendar-chat">${labels.ru.calendar}</button>
     <button type="button" id="calendar-file" hidden>Скачать .ics</button>
     <p id="calendar-status" aria-live="polite"></p>
     <textarea id="calendar-copy" aria-label="Запрос для чата" rows="4" readonly hidden></textarea>
@@ -58,13 +43,16 @@ export function renderAppointmentCard(action: AppointmentAction, hostScript: str
   const card = document.getElementById("card");
   const confirmButton = document.getElementById("confirm");
   const statusText = document.getElementById("status");
-  const labels = ${JSON.stringify(labels)};
+  const labelsByLanguage = ${JSON.stringify(labels)};
+  const copy = ${JSON.stringify(appointmentCopy)};
+  const initialOutcome = ${JSON.stringify(outcome)};
+  const replacementLabels = ${JSON.stringify(replacementCopy)};
+  let outcome = initialOutcome, replacement = false;
+  let labels = labelsByLanguage.ru, text = copy.ru;
   ${hostScript}
-  const date = new Intl.DateTimeFormat("ru-RU", { dateStyle: "long", timeStyle: "short", timeZone: "Asia/Jerusalem" });
-  const time = new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Jerusalem" });
-  const expired = "Срок подтверждения истёк. Запросите новое предложение.";
-  const uncertain = "Операция не подтверждена. Проверьте записи в Meuhedet перед повторной попыткой.";
+  ${cardLanguage}
   let proposal, used = false, expiryTimer;
+  let savedReplacement;
 
   let calendarOffer, downloadable = false;
   const calendarPanel = document.getElementById("calendar");
@@ -79,23 +67,53 @@ export function renderAppointmentCard(action: AppointmentAction, hostScript: str
     clearTimeout(expiryTimer);
     confirmButton.disabled = true;
     confirmButton.hidden = true;
-    if (state === labels.outcome) {
+    if (state === outcome) {
       statusText.textContent = labels.success;
       calendarPanel.hidden = !calendarOffer;
       fileButton.hidden = !(downloadable && calendarOffer?.file);
-      document.getElementById("current-label").textContent = "Прежняя запись по Израилю";
-      document.getElementById("target-label").textContent = "Подтверждённая запись по Израилю";
+      document.getElementById("current-label").textContent = text.previous;
+      document.getElementById("target-label").textContent = text.confirmed;
     } else if (state === "old_appointment_observed") {
-      statusText.textContent = "В календаре Meuhedet по-прежнему действует исходная запись.";
-    } else statusText.textContent = state === "expired" ? expired : uncertain;
+      statusText.textContent = text.stillBooked;
+    } else statusText.textContent = state === "expired" ? text.expired : text.uncertain;
   }
 
   function render(details) {
-    if (used || !details?.review) return;
+    if (used || !details?.review || (replacement && !details.review.oldDoctor)) return;
+    const saved = host.savedState();
+    if (!details.review.oldDoctor && saved?.replacement?.bookingProposalId === details.proposalId &&
+        saved.replacement.view?.review?.oldDoctor) {
+      savedReplacement = saved.replacement;
+      details = savedReplacement.view;
+    }
+    replacement = !!details.review.oldDoctor;
+    outcome = replacement ? "rescheduled" : initialOutcome;
+    const language = selectCardLanguage(card, details.language, "ru");
+    labels = replacement ? replacementLabels[language] : labelsByLanguage[language];
+    text = copy[language];
+    document.getElementById("title").textContent = labels.title;
+    confirmButton.textContent = labels.button;
+    chatButton.textContent = labels.calendar;
+    fileButton.textContent = text.download;
+    copyText.setAttribute?.("aria-label", text.copy);
+    document.getElementById("current-label").textContent = text.current;
+    document.getElementById("target-label").textContent = text.target;
+    document.getElementById("referral").textContent = text.referral;
+    document.getElementById("clinicNotice").textContent = text.clinicNotice;
+    const date = new Intl.DateTimeFormat(language, { dateStyle: "long", timeStyle: "short", timeZone: "Asia/Jerusalem" });
+    const time = new Intl.DateTimeFormat(language, { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Jerusalem" });
     const review = details.review;
     calendarOffer = details.calendar;
-    document.getElementById("provider").textContent = review.doctor;
-    document.getElementById("clinic").textContent = review.clinic;
+    document.getElementById("provider").textContent = replacement ? "" : review.doctor;
+    document.getElementById("clinic").textContent = replacement ? "" : review.clinic;
+    if (replacement) {
+      const currentProvider = document.getElementById("current-provider");
+      const targetProvider = document.getElementById("target-provider");
+      currentProvider.textContent = [review.oldDoctor, review.oldClinic].filter(Boolean).join(" · ");
+      targetProvider.textContent = [review.doctor, review.clinic].filter(Boolean).join(" · ");
+      currentProvider.hidden = false;
+      targetProvider.hidden = false;
+    }
     const specialization = document.getElementById("specialization");
     specialization.hidden = !review.specialization;
     specialization.textContent = review.specialization ?? "";
@@ -112,8 +130,7 @@ export function renderAppointmentCard(action: AppointmentAction, hostScript: str
     document.getElementById("referral").hidden = !review.referralRequiredForFirstVisit;
     document.getElementById("clinicNotice").hidden = !review.preferClinicForMoles;
     card.hidden = false;
-    const saved = host.savedState();
-    if (saved && saved.proposalId === details.proposalId && saved.state) {
+    if (saved && saved.proposalId === details.proposalId && saved.state && saved.state !== "replacement_available") {
       showOutcome(saved.state);
       return;
     }
@@ -123,16 +140,16 @@ export function renderAppointmentCard(action: AppointmentAction, hostScript: str
     if (!approvalToken || !(remaining > 0)) {
       proposal = undefined;
       confirmButton.disabled = true;
-      statusText.textContent = approvalToken ? expired : "Этот чат не передал данные для подтверждения.";
+      statusText.textContent = approvalToken ? text.expired : text.missingApproval;
       return;
     }
     proposal = { proposalId: details.proposalId, approvalToken };
     confirmButton.disabled = false;
-    statusText.textContent = "";
+    statusText.textContent = replacement ? replacementLabels[language].offered : details.retryConflict ? text.retryConflict : "";
     expiryTimer = setTimeout(() => {
       proposal = undefined;
       confirmButton.disabled = true;
-      statusText.textContent = expired;
+      statusText.textContent = text.expired;
     }, remaining);
   }
 
@@ -147,6 +164,14 @@ export function renderAppointmentCard(action: AppointmentAction, hostScript: str
     },
   });
 
+  function saveOutcome(proposalId, state) {
+    const replacement = savedReplacement && {
+      bookingProposalId: savedReplacement.bookingProposalId,
+      view: { ...savedReplacement.view, approvalToken: undefined },
+    };
+    host.saveState({ proposalId, state, ...(replacement ? { replacement } : {}) });
+  }
+
   confirmButton.addEventListener("click", async event => {
     if (!event.isTrusted || !proposal || used) return;
     const args = proposal;
@@ -155,18 +180,27 @@ export function renderAppointmentCard(action: AppointmentAction, hostScript: str
     clearTimeout(expiryTimer);
     confirmButton.disabled = true;
     statusText.textContent = labels.busy;
-    host.saveState({ proposalId: args.proposalId, state: "attempting" });
+    saveOutcome(args.proposalId, "attempting");
     let state = "outcome_uncertain";
     try {
       const data = await host.confirm(args);
-      if (data?.state === labels.outcome || data?.state === "old_appointment_observed") state = data.state;
+      if (!replacement && data?.state === "existing_appointment" && data.replacementCard?.review?.oldDoctor) {
+        savedReplacement = { bookingProposalId: args.proposalId, view: data.replacementCard };
+        host.saveState({ proposalId: data.replacementCard.proposalId,
+          state: "replacement_available", replacement: savedReplacement });
+        used = false;
+        render(data.replacementCard);
+        void host.reportOutcome("replacement_available", statusText.textContent).catch(() => {});
+        return;
+      }
+      if (data?.state === outcome || data?.state === "old_appointment_observed") state = data.state;
       else if (["RESCHEDULE_PROPOSAL_EXPIRED", "CANCELLATION_PROPOSAL_EXPIRED", "BOOKING_PROPOSAL_EXPIRED"].includes(data?.error?.code))
         state = "expired";
     } catch {
       // A failed bridge response is not evidence that the write was rejected.
     }
     showOutcome(state);
-    host.saveState({ proposalId: args.proposalId, state });
+    saveOutcome(args.proposalId, state);
     void host.reportOutcome(state, statusText.textContent).catch(() => {});
   });
 
@@ -175,9 +209,9 @@ export function renderAppointmentCard(action: AppointmentAction, hostScript: str
     chatButton.disabled = true;
     try {
       await host.sendMessage(calendarOffer.prompt);
-      calendarStatus.textContent = "Запрос передан в чат. Результат изменения календаря появится в разговоре.";
+      calendarStatus.textContent = text.sent;
     } catch {
-      calendarStatus.textContent = "Можно скопировать запрос и отправить его в чат.";
+      calendarStatus.textContent = text.copyInstead;
       copyText.value = calendarOffer.prompt;
       copyText.hidden = false;
     }
@@ -188,8 +222,8 @@ export function renderAppointmentCard(action: AppointmentAction, hostScript: str
     fileButton.disabled = true;
     try {
       await host.downloadCalendar(calendarOffer.file);
-      calendarStatus.textContent = "Откройте файл в своём календаре и сохраните событие.";
-    } catch { calendarStatus.textContent = "Скачивание не удалось. Запросите добавление через чат."; }
+      calendarStatus.textContent = text.downloaded;
+    } catch { calendarStatus.textContent = text.downloadFailed; }
     finally { fileButton.disabled = false; }
   });
 
@@ -198,7 +232,7 @@ export function renderAppointmentCard(action: AppointmentAction, hostScript: str
     fileButton.hidden = calendarPanel.hidden || !(downloadable && calendarOffer?.file);
   }).catch(() => {
     card.hidden = false;
-    statusText.textContent = "Не удалось подключить карточку к чату.";
+    statusText.textContent = text.unavailable;
   });
 </script>`;
 }

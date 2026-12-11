@@ -8,6 +8,7 @@ Connect a compatible chat client such as ChatGPT to your own Meuhedet (מאוח�
 | --- | --- |
 | Find a doctor or laboratory | Search the public directory by doctor name, specialty, laboratory or service. An optional exact-city filter narrows results. Directory search works before sign-in. |
 | Check appointments and openings | Read upcoming appointments. Use a provider from the directory or an existing booking to see available dates for a month or exact slots for a day. Doctor availability can include clinic, video and phone visits. Laboratory slots are in person. Times use the Israel time zone (`Asia/Jerusalem`). |
+| Visit without the physical Meuhedet card | In a compatible MCP Apps host with in-chat sign-in enabled, open the private card and press its button to request the four-digit code for the signed-in member. The code appears in the card and is valid until midnight in Israel. [Meuhedet help](https://www.meuhedet.co.il/שאלות-ותשובות/) |
 | Find a past appointment | Search the portal's two-year appointment history by doctor, specialty or inclusive dates. Results show the newest visible entries first, with date, time, provider and clinic where available. For the latest ophthalmology entry, use `specialty: "עיניים"` and `limit: 1`. History entries show what the portal recorded as appointments. |
 | Book, move or cancel | The configured private HTTP connector supports ordinary in-person doctor **and laboratory** visits. Review the provider, clinic and exact time. A move keeps the same doctor and clinic or the same laboratory and submits a single update. |
 | Read lab results | View the dashboard summary, list tests within a date range, then open a result using the identifiers and date from that list. Results can include numerical values, units, reference ranges and qualitative findings where available. |
@@ -80,6 +81,7 @@ All names below use the `meuhedet_` prefix. The host's `tools/list` response sho
 | Area | Tool names after the prefix |
 | --- | --- |
 | Session and sign-in | `session_status` checks for a saved local session. `sign_in` opens the sign-in card. |
+| Cardless visit | `cardless_visit` opens the private card for requesting a temporary visit code. |
 | Directory and schedule | `search_doctors`, `search_laboratories`, `appointment_availability`, `future_appointments`, `past_appointments` |
 | Appointments | `prepare_appointment`, `execute_appointment`, `prepare_reschedule`, `execute_reschedule`, `prepare_cancellation`, `execute_cancellation`, `booking_status` |
 | Lab results | `lab_stickers`, `lab_results`, `lab_result` |

@@ -6,7 +6,7 @@ import { createMeuhedetHttpMcp } from "../src/http";
 import { calendarOffer } from "../src/appointment-calendar";
 import { appointmentCard } from "../src/appointment-card";
 import type { BookingJournal, BookingState } from "../src/booking-journal";
-import type { MeuhedetSession, PreparedBooking, PreparedCancellation, PreparedReschedule } from "@meuhedet/core";
+import type { BookingResult, MeuhedetSession, PreparedBooking, PreparedCancellation, PreparedReplacement, PreparedReschedule } from "@meuhedet/core";
 
 const choice = { providerId: "2_demo", currentTime: "2027-06-14T11:15:00+03:00", newTime: "2027-03-15T08:45:00+02:00" };
 const prepared = {
@@ -33,6 +33,11 @@ const preparedBooking: PreparedBooking = {
   review: { ...bookingChoice, doctor: prepared.review.doctor, clinic: prepared.review.clinic,
     specialization: "Dermatology", referralRequiredForFirstVisit: false, preferClinicForMoles: true },
 };
+const preparedReplacement: PreparedReplacement = {
+  choice: { booking: bookingChoice, oldProviderId: "2_original", currentTime: choice.currentTime, oldEndTime: "2027-06-14T11:30:00+03:00" },
+  claimKey: prepared.claimKey, body: { New: preparedBooking.body.New, Old: { ...prepared.body.Old, PoiId: "original" } },
+  review: { ...preparedBooking.review, currentTime: choice.currentTime, oldDoctor: "Original doctor", oldClinic: "Original clinic" },
+};
 
 async function fixture(form: boolean, previewOnly = false, useHttp = false, cancelEnabled = false, bookingEnabled = false, rescheduleCard = false) {
   let time = Date.parse("2026-12-07T00:00:00Z");
@@ -55,7 +60,9 @@ async function fixture(form: boolean, previewOnly = false, useHttp = false, canc
   };
   const booking = {
     prepareBooking: vi.fn(async () => structuredClone(preparedBooking)),
-    submitBooking: vi.fn(async () => "booked" as const),
+    submitBooking: vi.fn(async (): Promise<BookingResult> => "booked"),
+    prepareReplacement: vi.fn(async () => structuredClone(preparedReplacement)),
+    submitReplacement: vi.fn(async () => "rescheduled" as const),
     exportSession: async () => session,
   };
   const options = {
@@ -305,6 +312,35 @@ it("exports an importable private booking with byte-folded text and offset-aware
 });
 
 it.each([
+  ["appointment", bookingChoice],
+  ["reschedule", choice],
+  ["cancellation", cancelChoice],
+] as const)("gives %s cards a caption that stays accurate after confirmation", async (name, choice) => {
+  const f = await fixture(false, false, true, true, true, true);
+  try {
+    const toolName = `meuhedet_prepare_${name}`;
+    const result = await f.call(toolName, choice);
+    expect(result.structuredContent).toMatchObject({ confirmationMode: "card" });
+    const { tools } = await f.client.listTools();
+    const descriptor = tools.find(tool => tool.name === toolName);
+    const resource = await f.client.readResource({ uri: appointmentCard(name).uri });
+    const { proposalId } = result._meta?.appointmentCard as { proposalId: string };
+    const execute = await f.call(`meuhedet_execute_${name}`, { proposalId });
+    expect(execute.structuredContent).toMatchObject({ state: "card_confirmation_required" });
+    for (const instruction of [
+      (result.structuredContent as Record<string, unknown>)?.instruction,
+      descriptor?.description,
+      resource.contents[0]?._meta?.["openai/widgetDescription"],
+      (execute.structuredContent as Record<string, unknown>)?.instruction,
+    ]) {
+      expect(instruction).toContain("See the Meuhedet card for the current status.");
+      expect(instruction).toContain("Do not ask the user to confirm in the reply");
+      expect(instruction).not.toMatch(/directing the user|press the button/);
+    }
+  } finally { await f.close(); }
+});
+
+it.each([
   ["appointment", bookingChoice, "booked"],
   ["cancellation", cancelChoice, "cancelled"],
 ] as const)("exposes a card for %s with a separate app-only confirmation", async (name, choice, outcome) => {
@@ -349,6 +385,104 @@ it("shows the lab and exact times in the same-chat approval before submitting a 
     const form = JSON.stringify(f.approval.mock.calls);
     for (const value of ["Лаборатория: Example lab", labChoice.currentTime, labChoice.newTime]) expect(form).toContain(value);
     expect(f.operations.submitReschedule).toHaveBeenCalledTimes(1);
+  } finally { await f.close(); }
+});
+
+it("offers the replacement privately and binds its second approval to the same chat", async () => {
+  const f = await fixture(false, false, true, true, true, true);
+  f.booking.submitBooking.mockResolvedValueOnce({ state: "existing_appointment", replacement: preparedReplacement });
+  const confirm = (args: Record<string, unknown>) => f.call("meuhedet_confirm_appointment_card", args);
+  try {
+    const booking = await f.call("meuhedet_prepare_appointment", { ...bookingChoice, language: "he" });
+    const initial = booking._meta?.appointmentCard as { proposalId: string };
+    const conflict = await confirm({ proposalId: initial.proposalId, approvalToken: booking._meta?.bookingCardToken });
+    expect(conflict.structuredContent).toMatchObject({ state: "existing_appointment", replacementAvailable: true, appointmentChanged: false });
+    const replacement = conflict._meta?.replacementCard as { proposalId: string; approvalToken: string };
+    expect(replacement).toMatchObject({ language: "he", review: { oldDoctor: "Original doctor", doctor: "Demo doctor" } });
+    expect(replacement).toMatchObject({ calendar: { prompt: expect.stringContaining("עדכן") } });
+    const { calendar } = replacement as { calendar?: { prompt: string; file?: string } };
+    expect(calendar?.file).toBeUndefined();
+    for (const value of [choice.currentTime, bookingChoice.fromTime, bookingChoice.toTime, "Original clinic", "Demo clinic", "Original doctor", "Demo doctor"])
+      expect(calendar?.prompt).toContain(value);
+    expect(JSON.stringify(conflict.content)).not.toContain("Original clinic");
+    expect(replacement.proposalId).not.toBe(initial.proposalId);
+    expect(JSON.stringify(conflict.content)).not.toContain(replacement.approvalToken);
+    expect(f.booking.submitReplacement).not.toHaveBeenCalled();
+    const args = { proposalId: replacement.proposalId, approvalToken: replacement.approvalToken };
+    f.setChatSession("other-conversation");
+    expect((await confirm(args)).isError).toBe(true);
+    expect(f.booking.submitReplacement).not.toHaveBeenCalled();
+    f.setChatSession("demo-conversation");
+    expect((await confirm(args)).structuredContent).toEqual({ state: "rescheduled" });
+    expect((await confirm(args)).isError).toBe(true);
+    expect(f.booking.submitBooking).toHaveBeenCalledOnce();
+    expect(f.booking.submitReplacement).toHaveBeenCalledOnce();
+    expect(f.cancellation.submitCancellation).not.toHaveBeenCalled();
+  } finally { await f.close(); }
+});
+
+it("distinguishes a saved booking conflict from a fresh Meuhedet response", async () => {
+  const f = await fixture(false, false, true, true, true, true);
+  f.booking.submitBooking.mockResolvedValueOnce("existing_appointment");
+  try {
+    const first = await f.call("meuhedet_prepare_appointment", bookingChoice);
+    const details = first._meta?.appointmentCard as { proposalId: string };
+    await f.call("meuhedet_confirm_appointment_card", {
+      proposalId: details.proposalId, approvalToken: first._meta?.bookingCardToken,
+    });
+    const retry = await f.call("meuhedet_prepare_appointment", bookingChoice);
+    expect(retry.structuredContent).toMatchObject({
+      state: "existing_appointment", source: "attempt_journal", blocked: true, replacementAvailable: false,
+      appointmentChanged: false,
+    });
+    expect(retry._meta?.appointmentCard).toBeUndefined();
+    expect(f.booking.submitBooking).toHaveBeenCalledOnce();
+  } finally { await f.close(); }
+});
+
+it("prepares one card-approved retry for a saved conflict and still requires separate replacement approval", async () => {
+  const f = await fixture(false, false, true, true, true, true);
+  f.booking.submitBooking.mockResolvedValueOnce("existing_appointment")
+    .mockResolvedValueOnce({ state: "existing_appointment", replacement: preparedReplacement });
+  const prepare = (retryConflict?: true) => f.call("meuhedet_prepare_appointment", { ...bookingChoice, retryConflict });
+  const confirm = (result: Awaited<ReturnType<typeof prepare>>) => {
+    const details = result._meta?.appointmentCard as { proposalId: string };
+    return f.call("meuhedet_confirm_appointment_card", {
+      proposalId: details.proposalId, approvalToken: result._meta?.bookingCardToken,
+    });
+  };
+  try {
+    await confirm(await prepare());
+    const blocked = await prepare();
+    expect(blocked.structuredContent).toMatchObject({ retryAvailable: true, appointmentChanged: false });
+    const retry = await prepare(true);
+    const duplicate = await prepare(true);
+    expect(retry._meta?.appointmentCard).toMatchObject({ retryConflict: true, review: bookingChoice });
+    expect(f.booking.submitBooking).toHaveBeenCalledOnce();
+    const result = await confirm(retry);
+    expect(result.structuredContent).toMatchObject({ replacementAvailable: true, appointmentChanged: false });
+    expect(result._meta?.replacementCard).toMatchObject({ review: { oldDoctor: "Original doctor", doctor: "Demo doctor" } });
+    expect((await confirm(duplicate)).structuredContent).toMatchObject({ replayBlocked: true, retryAvailable: false });
+    expect((await prepare(true)).structuredContent).toMatchObject({ blocked: true, retryAvailable: false });
+    expect(f.booking.submitBooking).toHaveBeenCalledTimes(2);
+    expect(f.booking.submitReplacement).not.toHaveBeenCalled();
+    expect(f.cancellation.submitCancellation).not.toHaveBeenCalled();
+  } finally { await f.close(); }
+});
+
+it.each(["booked", "outcome_uncertain"] as const)("keeps a %s booking attempt blocked even on explicit retry", async state => {
+  const f = await fixture(false, false, true, true, true, true);
+  f.booking.submitBooking.mockResolvedValueOnce(state);
+  try {
+    const booking = await f.call("meuhedet_prepare_appointment", bookingChoice);
+    const details = booking._meta?.appointmentCard as { proposalId: string };
+    await f.call("meuhedet_confirm_appointment_card", {
+      proposalId: details.proposalId, approvalToken: booking._meta?.bookingCardToken,
+    });
+    const result = await f.call("meuhedet_prepare_appointment", { ...bookingChoice, retryConflict: true });
+    expect(result.structuredContent).toMatchObject({ state, blocked: true });
+    expect(result._meta?.appointmentCard).toBeUndefined();
+    expect(f.booking.submitBooking).toHaveBeenCalledOnce();
   } finally { await f.close(); }
 });
 

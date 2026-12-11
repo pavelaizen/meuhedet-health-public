@@ -24,7 +24,8 @@ export interface AppointmentToolsOptions {
   serialize<T>(work: () => Promise<T>): Promise<T>;
   directory?: Pick<MeuhedetDirectory, "searchDoctors"> & Partial<Pick<MeuhedetDirectory, "searchLaboratories">>;
   appointments?: (session: MeuhedetSession) => Pick<MeuhedetAppointmentClient, "availability" | "prepare" | "submit" | "exportSession">;
-  bookings?: (session: MeuhedetSession) => Pick<MeuhedetAppointmentClient, "prepareBooking" | "submitBooking" | "exportSession">;
+  bookings?: (session: MeuhedetSession) => Pick<MeuhedetAppointmentClient, "prepareBooking" | "submitBooking" | "exportSession"> &
+    Partial<Pick<MeuhedetAppointmentClient, "prepareReplacement" | "submitReplacement">>;
   rescheduling?: (session: MeuhedetSession) => Pick<MeuhedetAppointmentClient, "prepareReschedule" | "submitReschedule" | "exportSession">;
   cancellations?: (session: MeuhedetSession) => Pick<MeuhedetAppointmentClient, "prepareCancellation" | "submitCancellation" | "exportSession">;
   bookingJournal?: BookingJournal;
@@ -96,7 +97,8 @@ export function registerAppointmentTools(server: McpServer, options: Appointment
     inputSchema: directorySearch, annotations: readonly,
   }, input => safe(async () => output(await (options.directory?.searchLaboratories?.(input) ?? directory.searchLaboratories(input)))));
   server.registerTool("meuhedet_appointment_availability", {
-    description: "Read monthly dates or daily time slots using the providerId from doctor or laboratory search or future appointments (2_ doctor, 6_ laboratory). Appointment types: 0 clinic, 1 video, 2 phone. Laboratories use type 0. Requires fresh account authentication; availability is not a reservation.",
+    description: "Read monthly dates or daily time slots using the providerId from doctor or laboratory search or future appointments (2_ doctor, 6_ laboratory). Appointment types: 0 clinic, 1 video, 2 phone. Laboratories use type 0. Requires fresh account authentication; availability is not a reservation." +
+      (options.allowNewAppointments || options.allowBooking ? " When choosing a slot to book, always use type 0 and report when no in-person slot is available." : ""),
     inputSchema: z.object({ providerId: z.string().regex(scheduledProviderIdPattern), date, appointmentType: z.union([z.literal(0), z.literal(1), z.literal(2)]).default(0), scope: z.enum(["month", "day"]) }).strict(),
     annotations: readonly,
   }, input => safe(() => options.serialize(async () => {

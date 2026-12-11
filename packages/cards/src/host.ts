@@ -1,17 +1,24 @@
 /** Values exchanged between the appointment view and its trusted browser adapter. */
 export interface AppointmentView {
   proposalId: string;
+  language?: "en" | "ru" | "he";
   expiresAt: string;
   approvalToken?: string;
+  retryConflict?: boolean;
   review: {
     doctor: string; clinic: string; specialization?: string;
     currentTime?: string; newTime?: string; endTime?: string; fromTime?: string; toTime?: string;
+    oldDoctor?: string; oldClinic?: string;
     referralRequiredForFirstVisit?: boolean; preferClinicForMoles?: boolean;
   };
   calendar?: { prompt: string; file?: string };
 }
 
-interface CardState { proposalId: string; state: string }
+interface CardState {
+  proposalId: string;
+  state: string;
+  replacement?: { bookingProposalId: string; view: AppointmentView };
+}
 
 /** Deliver the initial view in start(), after the card has installed its handlers. */
 export type ConnectAppointmentCard = (events: {
@@ -19,7 +26,9 @@ export type ConnectAppointmentCard = (events: {
   teardown(): void;
 }) => {
   start(element: HTMLElement, ready: (canDownload: boolean) => void): Promise<void>;
-  confirm(proposal: { proposalId: string; approvalToken: string }): Promise<{ state?: string; error?: { code: string } }>;
+  confirm(proposal: { proposalId: string; approvalToken: string }): Promise<{
+    state?: string; error?: { code: string }; replacementCard?: AppointmentView;
+  }>;
   savedState(): CardState | undefined;
   saveState(state: CardState): void;
   reportOutcome(state: string, text: string): Promise<unknown>;
@@ -34,10 +43,11 @@ export interface SignInView {
   hasSavedDetails?: boolean;
   savedProfileOnly?: boolean;
   resumeRequest?: boolean;
+  language?: "en" | "ru" | "he";
 }
 export type ConnectSignInCard = (render: (view: SignInView) => void) => {
   start(element: HTMLElement): Promise<void>;
-  resume?(): Promise<void>;
+  resume?(text: string): Promise<void>;
   act(input: {
     flowId: string;
     action: "credentials" | "saved" | "otp" | "cancel" | "forget" | "state";

@@ -1,51 +1,102 @@
+import { cardLanguage, cardStyles } from "./presentation";
+import { signInCopy } from "./sign-in-copy";
+
 /** hostScript supplies the trusted browser adapter. */
 export function renderSignInCard(hostScript: string): string {
   return `
 <style>
-:root{color-scheme:light dark}*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;color:light-dark(#23382e,#e5ece8);background:transparent}.sign-in{padding:20px;max-width:520px}h2{font-size:22px;margin:0 0 12px;font-weight:500}p{font-size:14px;line-height:1.5}label{display:block;margin:16px 0 6px;font-size:14px}input{font:inherit;width:100%;min-height:44px;padding:10px;border:1px solid light-dark(#86968c,#788a80);border-radius:6px;background:light-dark(#fafcf9,#20332a);color:inherit}button{font:inherit;min-height:44px;padding:10px 16px;border:1px solid light-dark(#86968c,#788a80);border-radius:6px;background:light-dark(#e5eee6,#30483a);color:inherit}button:disabled{opacity:.6}.actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:20px}.privacy{font-size:12px;color:light-dark(#53675b,#b3c7b9)}#message{min-height:22px}
+${cardStyles}
+.sign-in { max-width: 520px; }
+label { display: block; margin-block: 12px 4px; font-weight: 600; }
+input { width: 100%; }
+#code { max-width: 16rem; font-variant-numeric: tabular-nums; letter-spacing: .13em; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block-start: 16px; }
+.privacy { font-size: var(--font-text-xs-size, 12px); margin-block-start: 10px; }
+#resume { margin-block-start: 12px; }
 </style>
 <section class="sign-in" id="sign-in" aria-labelledby="title">
   <h2 id="title">Connect your Meuhedet account</h2>
   <p id="intro">Enter your details to receive an SMS sign-in code.</p>
   <form id="form" hidden>
     <div id="fields"></div>
-    <div class="actions"><button id="submit" type="submit">Send SMS code</button><button id="cancel" type="button">Cancel</button><button id="forget" type="button" hidden>Use different details</button></div>
+    <div class="actions"><button id="submit" class="primary" type="submit">Send SMS code</button><button id="cancel" type="button">Cancel</button><button id="forget" type="button" hidden>Use different details</button></div>
   </form>
-  <button id="resume" type="button" hidden>Continue my request</button>
+  <button id="resume" class="primary" type="button" hidden>Continue my request</button>
   <p id="message" role="status" aria-live="polite">Connecting to the local client…</p>
-  <p class="privacy">The private connector sends the SMS code to Meuhedet and saves the resulting session. Enter the code in this form. Sign-in expires after ten minutes.</p>
+  <p id="privacy" class="privacy secondary">Enter the code in this form. Sign-in expires after ten minutes.</p>
 </section>
 <script>
 const form=document.getElementById('form'),fields=document.getElementById('fields'),submit=document.getElementById('submit'),cancel=document.getElementById('cancel'),message=document.getElementById('message'),forget=document.getElementById('forget');
 ${hostScript}
+${cardLanguage}
+const copy = ${JSON.stringify(signInCopy)};
+const card = document.getElementById('sign-in');
+const title = document.getElementById('title');
+const intro = document.getElementById('intro');
+let language, text = copy.en;
 let flowId, step, hasSavedDetails = false, resumeAfterSignIn = false;
 const resume = document.getElementById("resume");
 const host = connectSignInCard(render);
 function signInMessage(code) {
-  if (code === 'SIGN_IN_IN_PROGRESS') return 'Continue sign-in in the chat where you opened it.';
-  if (code === 'OTP_REJECTED') return 'Meuhedet rejected the SMS code. Open a new sign-in card and request a fresh code.';
-  if (code === 'LOGIN_CHALLENGE_EXPIRED') return 'This SMS request expired. Open a new sign-in card.';
-  if (code === 'SIGN_IN_FLOW_UNAVAILABLE') return 'This sign-in card expired or belongs to another chat. Open a new card here.';
-  if (code === 'PORTAL_SESSION_UNCONFIRMED') return 'Meuhedet did not confirm the new session. Open a fresh sign-in card.';
+  if (code === 'SIGN_IN_IN_PROGRESS') return text.signInInProgress;
+  if (code === 'OTP_REJECTED') return text.otpRejected;
+  if (code === 'LOGIN_CHALLENGE_EXPIRED') return text.expired;
+  if (code === 'SIGN_IN_FLOW_UNAVAILABLE') return text.wrongCard;
+  if (code === 'PORTAL_SESSION_UNCONFIRMED') return text.unconfirmed;
   return typeof code === 'string' && /^[A-Z][A-Z0-9_]{2,54}$/.test(code)
-    ? 'Sign-in could not continue (' + code + ').' : 'Sign-in could not continue.';
+    ? text.failed + ' (' + code + ')' : text.failed;
 }
-function render(data){if(!data)return;flowId=data.flowId||flowId;step=data.state;resumeAfterSignIn=data.resumeRequest??resumeAfterSignIn;resume.hidden=step!=='complete'||!host.resume;hasSavedDetails=!!data.hasSavedDetails;forget.hidden=data.savedProfileOnly||step!=='credentials'||!hasSavedDetails;message.textContent=data.error?signInMessage(data.error.code):'';form.hidden=!['credentials','otp'].includes(step);if(step==='credentials'){document.getElementById('intro').textContent=hasSavedDetails?'Send a new SMS code using your saved ID and phone number.':'Enter your details to receive an SMS sign-in code.';fields.innerHTML=hasSavedDetails?'':'<label for="username">ID number</label><input id="username" name="username" inputmode="numeric" pattern="[0-9]{5,9}" maxlength="9" autocomplete="off" required><label for="phone">Mobile number</label><input id="phone" name="mobilePhoneNumber" type="tel" pattern="05[0-9]{8}" maxlength="10" autocomplete="off" required>';submit.textContent='Send SMS code'}else if(step==='otp'){document.getElementById('title').textContent='Check your phone';document.getElementById('intro').textContent='Enter the code sent by Meuhedet.';fields.innerHTML='<label for="code">SMS code</label><input id="code" name="code" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" autocomplete="one-time-code" required>';submit.textContent=resumeAfterSignIn&&host.resume?'Connect and continue':'Connect account';document.getElementById('code').focus()}else{fields.replaceChildren();document.getElementById('title').textContent=step==='complete'?'Your account is connected':step==='working'?'Connecting your account':'Sign-in ended';document.getElementById('intro').textContent=step==='complete'?(host.resume?'Continue your previous request in this chat.':'You can now continue your previous request in the chat.'):step==='working'?'Please wait for sign-in to finish.':'Ask your agent to open a new sign-in form.'}}
-async function action(name,data={}){if(!flowId)throw Error('Ask your agent to open a new sign-in form.');return host.act({flowId,action:name,...data})}
+function render(data) {
+  if (!data) return;
+  language = data.language || language;
+  text = copy[selectCardLanguage(card, language, 'en')];
+  flowId = data.flowId || flowId;
+  step = data.state;
+  resumeAfterSignIn = data.resumeRequest ?? resumeAfterSignIn;
+  resume.hidden = step !== 'complete' || !host.resume;
+  resume.textContent = text.resume;
+  cancel.textContent = text.cancel;
+  hasSavedDetails = !!data.hasSavedDetails;
+  forget.hidden = data.savedProfileOnly || step !== 'credentials' || !hasSavedDetails;
+  forget.textContent = text.forget;
+  document.getElementById('privacy').textContent = text.private;
+  message.textContent = data.error ? signInMessage(data.error.code) : '';
+  form.hidden = !['credentials', 'otp'].includes(step);
+  if (step === 'credentials') {
+    title.textContent = text.title;
+    intro.textContent = hasSavedDetails ? text.savedProfile : text.newProfile;
+    fields.innerHTML = hasSavedDetails ? '' :
+      '<label for="username">' + text.id + '</label><input dir="ltr" id="username" name="username" inputmode="numeric" pattern="[0-9]{5,9}" maxlength="9" autocomplete="off" required>' +
+      '<label for="phone">' + text.phone + '</label><input dir="ltr" id="phone" name="mobilePhoneNumber" type="tel" pattern="05[0-9]{8}" maxlength="10" autocomplete="off" required>';
+    submit.textContent = text.send;
+  } else if (step === 'otp') {
+    title.textContent = text.otpTitle;
+    intro.textContent = text.otpHint;
+    fields.innerHTML = '<label for="code">' + text.otp + '</label><input dir="ltr" id="code" name="code" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" autocomplete="one-time-code" aria-describedby="intro" required>';
+    submit.textContent = resumeAfterSignIn && host.resume ? text.connectAndContinue : text.connect;
+    document.getElementById('code').focus();
+  } else {
+    fields.replaceChildren();
+    title.textContent = step === 'complete' ? text.complete : step === 'working' ? text.working : text.ended;
+    intro.textContent = step === 'complete' ? text.continueHint : step === 'working' ? text.wait : text.reopen;
+  }
+}
+async function action(name,data={}){if(!flowId)throw Error(text.reopen);return host.act({flowId,action:name,...data})}
 async function recover(error) {
-  message.textContent = 'Checking whether the sign-in step completed…';
+  message.textContent = text.checking;
   let recovered;
   try {
     recovered = await action('state');
   } catch {
-    message.textContent = error.message + ' Ask your assistant to reopen the sign-in card to check its status.';
+    message.textContent = text.failed + ' ' + text.reopen;
     return;
   }
   render(recovered);
   const state = recovered?.state;
-  if (state === 'otp') message.textContent = error.message + ' The card is still waiting for the SMS code.';
-  else if (state === 'credentials') message.textContent = error.message + ' You can request an SMS code here.';
-  else if (state === 'expired') message.textContent = 'This sign-in request expired. Open a new card.';
+  const bridgeCode = error.message?.match(/MCP -?[0-9]+/)?.[0];
+  if (state === 'otp') message.textContent = [text.otpWaiting, bridgeCode].filter(Boolean).join(' ');
+  else if (state === 'credentials') message.textContent = text.requestHere;
+  else if (state === 'expired') message.textContent = text.expired;
 }
 
 form.addEventListener('submit', async event => {
@@ -57,7 +108,7 @@ form.addEventListener('submit', async event => {
   cancel.disabled = true;
   forget.disabled = true;
   const submittedStep = step;
-  message.textContent = step === 'credentials' ? 'Requesting your SMS code…' : 'Connecting your account…';
+  message.textContent = step === 'credentials' ? text.requesting : text.connecting;
   try {
     render(await action(step === 'credentials' && hasSavedDetails ? 'saved' : step, data));
   } catch (error) {
@@ -70,20 +121,20 @@ form.addEventListener('submit', async event => {
   }
   if (submittedStep === 'otp' && resumeAfterSignIn) await continueRequest();
 });
-cancel.addEventListener('click',async()=>{try{render(await action('cancel'))}catch(error){fields.replaceChildren();form.hidden=true;message.textContent=error.message}});
-forget.addEventListener('click',async()=>{forget.disabled=true;try{render(await action('forget'))}catch(error){message.textContent=error.message}finally{forget.disabled=false}});
+cancel.addEventListener('click',async()=>{try{render(await action('cancel'))}catch{fields.replaceChildren();form.hidden=true;message.textContent=text.failed}});
+forget.addEventListener('click',async()=>{forget.disabled=true;try{render(await action('forget'))}catch{message.textContent=text.failed}finally{forget.disabled=false}});
 async function continueRequest() {
   if (step !== 'complete' || resume.disabled || !host.resume) return;
   resume.disabled = true;
   try {
-    await host.resume();
-    message.textContent = 'The chat can now continue your request.';
+    await host.resume(text.followUp);
+    message.textContent = text.continued;
   } catch {
     resume.disabled = false;
-    message.textContent = 'Send “Continue my Meuhedet request” in this chat.';
+    message.textContent = text.manualContinue;
   }
 }
 resume.addEventListener('click', async event => { if (event.isTrusted) await continueRequest(); });
-host.start(document.getElementById('sign-in')).catch(error=>{message.textContent=error.message});
+host.start(card).catch(()=>{message.textContent=text.failed});
 </script>`;
 }

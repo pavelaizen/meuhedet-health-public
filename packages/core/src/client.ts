@@ -8,7 +8,7 @@ import { visitSummaryRows, type VisitSummaryQuery } from "./visit-summaries";
 
 export interface AccountMemberId { id: string; idType: number; }
 
-/** Read-only calls observed in Meuhedet's public first-party eservices bundle. */
+/** Account operations observed in Meuhedet's public first-party frontend. */
 export class MeuhedetClient {
   readonly transport: MeuhedetTransport;
   constructor(options: TransportOptions = {}) { this.transport = new MeuhedetTransport(options); }
@@ -74,6 +74,19 @@ export class MeuhedetClient {
     return value;
   }
   async visitApprovals(): Promise<unknown> { return this.#read("OnlineCommunicationApi/GetVisitsApprovals"); }
+  async issueCardlessVisitCode(): Promise<string> {
+    const { Guid: guid } = await readOwnUser(this.transport);
+    if (typeof guid !== "string" || guid.length > 512 || /[^\x20-\x7e]/.test(guid))
+      throw new UpstreamError("ACCOUNT_CONTEXT_MISMATCH");
+    const value = object(await readClinical(this.transport,
+      new URL("/umbraco/api/AppointmentApi/TemporaryVisitApprovalCode", PORTAL_ORIGIN), {
+        headers: guid.trim() ? { "x-uid": guid } : {},
+        redirect: "manual",
+      }));
+    const code = typeof value.ConfirmationNumber === "string" ? value.ConfirmationNumber.trim() : "";
+    if (!/^\d{4}$/.test(code)) throw new UpstreamError("CARDLESS_CODE_UNAVAILABLE");
+    return code;
+  }
   async visitReferrals(): Promise<unknown> { return this.#read("OnlineCommunicationApi/GetVisitsRefs"); }
   async ownMemberId(): Promise<AccountMemberId> { return readOwnMember(this.transport); }
   async doctorCorrespondence(): Promise<unknown> {
@@ -168,18 +181,23 @@ export class MeuhedetClient {
   }
 }
 
-export async function readOwnMember(transport: MeuhedetTransport): Promise<AccountMemberId> {
+async function readOwnUser(transport: MeuhedetTransport) {
   const url = new URL("/api/Personal/User", PORTAL_ORIGIN);
   url.searchParams.set("currentNodeId", "2327");
   const identity = await readClinical(transport, url) as {
     LoginUser?: { Id?: unknown; IdType?: unknown };
-    CurrentUser?: { Id?: unknown; IdType?: unknown };
+    CurrentUser?: { Id?: unknown; IdType?: unknown; Guid?: unknown };
   };
   const login = identity.LoginUser;
   if (typeof login?.Id !== "string" || !login.Id || typeof login.IdType !== "number" || !Number.isInteger(login.IdType) ||
       identity.CurrentUser?.Id !== login.Id || identity.CurrentUser?.IdType !== login.IdType)
     throw new UpstreamError("ACCOUNT_CONTEXT_MISMATCH");
-  return { id: login.Id, idType: login.IdType };
+  return { Id: login.Id, IdType: login.IdType, Guid: identity.CurrentUser.Guid };
+}
+
+export async function readOwnMember(transport: MeuhedetTransport): Promise<AccountMemberId> {
+  const user = await readOwnUser(transport);
+  return { id: user.Id, idType: user.IdType };
 }
 
 /** The full calendar supplies the per-appointment Change action and old time fields. */

@@ -37,7 +37,7 @@ function connectAppointmentCard({ render, teardown }) {
     },
     async confirm(args) {
       const result = await request("tools/call", { name: ${JSON.stringify(tool)}, arguments: args });
-      return result?.structuredContent;
+      return { ...result?.structuredContent, replacementCard: result?._meta?.replacementCard };
     },
     reportOutcome(state, text) {
       return request("ui/update-model-context", {

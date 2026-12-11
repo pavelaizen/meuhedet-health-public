@@ -10,6 +10,29 @@ async function session() {
   return { provider: "meuhedet" as const, version: 1 as const, cookies: await jar.serialize(), authenticatedAt: new Date().toISOString() };
 }
 
+it("requests a four-digit cardless visit code only for the signed-in member", async () => {
+  const login = { Id: "owner", IdType: 1 };
+  let selected = { ...login, Id: "other", Guid: "other-context" };
+  let confirmation: unknown = " 0123 ";
+  const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(input.toString());
+    if (url.pathname === "/api/Personal/User") return Response.json({ LoginUser: login, CurrentUser: selected });
+    expect(url.pathname).toBe("/umbraco/api/AppointmentApi/TemporaryVisitApprovalCode");
+    expect(init?.method).toBe("GET");
+    expect(new Headers(init?.headers).get("x-uid")).toBe(selected.Guid || null);
+    return Response.json({ ConfirmationNumber: confirmation, Id: "private" });
+  });
+  const client = new MeuhedetClient({ session: await session(), fetch });
+  await expect(client.issueCardlessVisitCode()).rejects.toMatchObject({ code: "ACCOUNT_CONTEXT_MISMATCH" });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  selected = { ...login, Guid: "" };
+  expect(await client.issueCardlessVisitCode()).toBe("0123");
+  selected.Guid = "own-context";
+  expect(await client.issueCardlessVisitCode()).toBe("0123");
+  confirmation = "status changed";
+  await expect(client.issueCardlessVisitCode()).rejects.toMatchObject({ code: "CARDLESS_CODE_UNAVAILABLE" });
+});
+
 it("reads the portal's past appointment list only in the signed-in member's context", async () => {
   const login = { Id: "owner", IdType: 1 };
   let selected = { ...login, Id: "other" };

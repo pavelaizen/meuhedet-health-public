@@ -35,13 +35,15 @@ The adapter reads the logged-in member's full calendar from `AppointmentApi/Visi
 
 After approval the server claims the old appointment in the private attempt journal. It sends the old and new details in one `POST /api/appointment/update`. The result is `rescheduled` only when a subsequent calendar read sees the exact new visit and the old visit is absent. If the old visit is still present, the result reports that observation. A timeout, inconsistent calendar, or unverifiable result blocks automatic retry.
 
+To switch doctors, first prepare and confirm the new booking. If Meuhedet offers to replace a conflicting visit and the private instance allows booking and rescheduling, the booking card shows both doctors and times. A second confirmation sends one update with both visits. The server reports success after the calendar shows the new visit and the original is absent. If the new visit is booked independently, offer a separate confirmation to cancel the old visit only after verifying the new booking in the calendar.
+
 The ChatGPT Dot connection over the Secure MCP Tunnel's stdio route did not advertise form elicitation. The private HTTP route negotiates MCP 2026-07-28 and supports the in-chat form. An isolated Dot test exercised its initial action approval, the MCP form response, and the verified synthetic move.
 
 The mini-PC launcher `deploy/mini/run-larisa-tunnel` serves HTTP MCP on an owner-only Unix socket. Configure Secure MCP Tunnel to forward only `http://localhost/mcp` over `/run/tunnel/meuhedet-mcp.sock` and keep the existing personal workspace association. The HTTP runtime runs the preview catalog unless a write operation is explicitly enabled with `MEUHEDET_HTTP_BOOKING=1`, `MEUHEDET_HTTP_RESCHEDULE=1` or `MEUHEDET_HTTP_CANCELLATION=1`. Changes require the same ChatGPT organization, user and conversation on preparation and confirmation. The server checks the signed request state and one-use nonce across requests. The ChatGPT plugin should ask before writes. Clinic records and credentials are excluded from transport logs.
 
 `MEUHEDET_HTTP_APPOINTMENT_CARDS=1` enables in-chat cards for each enabled operation when the client does not advertise form elicitation. `MEUHEDET_HTTP_RESCHEDULE_CARD=1` enables the card for transfers alone. Each card shows the provider, clinic and applicable slots, then sends confirmation through an app-only tool after a button press. Its one-use token is returned only in widget metadata, expires with the proposal, and is checked in the same organization, user and conversation. Both approval paths use the same calendar revalidation and attempt journal. The host must support MCP Apps and permit the write action.
 
-For card confirmations, the proposal details are sent to the card. The card displays the verified result after the operation and retains its last displayed status in ChatGPT where widget state is supported. The calendar remains the source of truth for current appointments.
+For card confirmations, the proposal details are sent to the card. The card displays the verified result after the operation and retains its last displayed status in ChatGPT where widget state is supported. The message below the card points to its current status. The calendar remains the source of truth for current appointments.
 
 ## Cancel an existing visit
 
@@ -53,7 +55,11 @@ After approval, the server rechecks the same visit, then submits one `POST /api/
 
 The enabled HTTP catalog exposes `meuhedet_prepare_appointment` and `meuhedet_execute_appointment`. Use `meuhedet_search_doctors` or `meuhedet_search_laboratories` to get a provider ID and check availability. Preparation verifies the signed-in member, provider, exact Israel time and current availability. The proposal names the provider and clinic, with a specialty and known notices when applicable. Required billing, unexpected wizard conditions and an existing appointment for the same provider stop the attempt.
 
-Execution requires the matching in-chat approval. The server rechecks the exact proposal, claims the slot, and sends one create request using the service identifier from the clinic wizard. It reports `booked` only after a successful authenticated calendar read shows one exact new visit. Other outcomes are reported without retry.
+Execution requires the matching in-chat approval. The server rechecks the exact proposal, claims the slot, and sends one create request using the service identifier from the clinic wizard. It reports `booked` only after a successful authenticated calendar read shows one exact new visit.
+
+When a new doctor booking conflicts with an existing appointment, a replacement card is available if replacement is enabled and the conflict matches an eligible visit in the authenticated calendar. The card shows both visits and requires separate approval before sending the portal's combined update. The server checks the calendar for both visits afterward. After a confirmed replacement, the card offers to update the existing event in the user's chosen calendar.
+
+A saved `existing_appointment` result can outlive its original card. When `retryAvailable` is true and the user wants to try the exact doctor slot again, call `meuhedet_prepare_appointment` with `retryConflict: true`. This issues a fresh booking card and makes no booking request. Approval on that card allows one new create request under a separate durable claim. Approval to replace an existing visit still requires the separate replacement card.
 
 ## Human approval and duplicate prevention
 
@@ -61,11 +67,11 @@ Execution is off by default. An operator must deliberately set `MEUHEDET_ENABLE_
 
 Execution requires an MCP host supporting form elicitation. The current standalone stdio server is tested through the SDK legacy adapter, which obtains real host elicitation responses before re-entry. Native rendering in the user's host remains unverified. The server returns an exact doctor/location/date/time confirmation through the protocol; it does not accept a `confirmed` argument. The approval envelope uses a per-process HMAC key, a five-minute lifetime, method/transport binding, a proposal ID and a single-use nonce. It is verified before the handler sees it. A new process invalidates old proposals and approval envelopes.
 
-After approval, the server rechecks the login marker, provider/conditions and returned slot. A changed proposal, expiry, cancellation or unsupported questionnaire/disclaimer stops before submission. The initial supported scope is a basic in-person visit with a Meuhedet doctor; other flows are rejected. No reminders, calendar messages, contact updates or replacement of existing appointments are triggered.
+After approval, the server rechecks the login marker, provider/conditions and returned slot. A changed proposal, expiry, cancellation or unsupported questionnaire/disclaimer stops before submission. The initial supported scope is a basic in-person visit with a Meuhedet doctor; other flows are rejected. The initial approval does not send reminders, calendar messages or contact updates, and does not approve replacement of an existing visit.
 
 Before sending a create request, an exclusive `wx` file claim is written and synced under the owner-only `~/.config/meuhedet-health/booking-attempts/` directory (or configured config directory). Only a hash of provider/date/time and an outcome state are persisted. The claim blocks duplicate attempts across processes and restarts; even a crash before POST remains blocked conservatively. The marker is not a backend idempotency key and does not prove exactly-once delivery at Meuhedet.
 
-The create request uses manual redirect handling and is never automatically retried. Timeout, network failure, unexpected content, redirects or an unreadable/torn journal yield uncertainty and block replay. `submitted_unverified` reports an accepted request, requiring a future-appointment check before claiming booking. `existing_appointment` is a conflict; no update is attempted. Marker deletion or retry after independent reconciliation requires a separate, explicit operator decision; there is no automatic reset tool.
+The create request uses manual redirect handling and is never automatically retried. Timeout, network failure, unexpected content, redirects or an unreadable/torn journal yield uncertainty and block replay. `submitted_unverified` reports an accepted request, requiring a future-appointment check before claiming booking. `existing_appointment` identifies a conflict. The HTTP card flow can prepare the single user-approved retry described above without removing the original marker. Other recorded states remain blocked.
 
 ## Source-derived contracts
 

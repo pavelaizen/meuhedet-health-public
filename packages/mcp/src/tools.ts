@@ -6,6 +6,7 @@ import { FileSessionStore, type SessionStore } from "@meuhedet/cli/store";
 import { createSignInRuntime, registerSignIn, type SignInAuth, type LoginDetails } from "./sign-in";
 import { registerAppointmentTools, type AppointmentToolsOptions } from "./appointment-tools";
 import { readDocumentPage } from "./doctor-document";
+import { createCardlessVisitRuntime, registerCardlessVisit } from "./cardless-visit";
 import type { BookingProposals, CancellationProposals, RescheduleProposals } from "./reschedule-tools";
 import { doctorCorrespondenceOutput, futureAppointmentsOutput, labDetailOutput, labListOutput, pastAppointmentsOutput, prescriptionHistoryOutput, visitReferralsOutput } from "./read-only-output";
 
@@ -22,6 +23,7 @@ export interface ReaderOperations {
   futureAppointments(): Promise<unknown>;
   pastAppointments?: MeuhedetClient["pastAppointments"];
   visitApprovals(): Promise<unknown>;
+  issueCardlessVisitCode?: MeuhedetClient["issueCardlessVisitCode"];
   visitReferrals(): Promise<unknown>;
   ownMemberId?(): Promise<AccountMemberId>;
   doctorCorrespondence?(): Promise<unknown>;
@@ -89,6 +91,7 @@ export function createAccountRuntime(options: McpOptions) {
   const rescheduleProposals: RescheduleProposals = new Map();
   const cancellationProposals: CancellationProposals = new Map();
   const bookingProposals: BookingProposals = new Map();
+  const cardlessVisit = options.inChatSignIn ? createCardlessVisitRuntime(options.now) : undefined;
   let tail: Promise<unknown> = Promise.resolve();
   function serialize<T>(execute: () => Promise<T>): Promise<T> {
     const task = tail.then(execute, execute);
@@ -108,12 +111,13 @@ export function createAccountRuntime(options: McpOptions) {
     rescheduleProposals.clear();
     cancellationProposals.clear();
     bookingProposals.clear();
+    cardlessVisit?.clear();
     await store.delete().catch(() => undefined);
   }
   const signInInstruction = options.inChatSignIn
     ? "Call meuhedet_sign_in with resumeRequest=true to open the private card for this interrupted request. Never ask for login details in chat."
     : "Sign in separately using the private CLI.";
-  async function readTool<T>(operation: (client: ReaderOperations) => Promise<T>, format: (data: T) => CallToolResult, signal?: AbortSignal): Promise<CallToolResult> {
+  async function readTool<T>(operation: (client: ReaderOperations, session: MeuhedetSession) => Promise<T>, format: (data: T) => CallToolResult, signal?: AbortSignal): Promise<CallToolResult> {
     const execute = async (): Promise<CallToolResult> => {
       try {
         if (signal?.aborted) return result({});
@@ -121,7 +125,7 @@ export function createAccountRuntime(options: McpOptions) {
         if (signal?.aborted) return result({});
         if (!session) return failure("NOT_AUTHENTICATED", readOnly ? signInInstruction : "Call meuhedet_sign_in for a native form, or use login --browser if the host cannot render MCP Apps.");
         const client = connect(session);
-        const data = await operation(client);
+        const data = await operation(client, session);
         if (signal?.aborted) return result({});
         await store.save(await client.exportSession());
         return format(data);
@@ -162,8 +166,8 @@ export function createAccountRuntime(options: McpOptions) {
     store, profileStore: options.profileStore, createAuth: options.createAuth, now: options.now,
     savedProfileOnly: readOnly === true, allowInitialProfile: options.allowInitialSignInProfile, onSessionSaved: startKeepalive,
   }) : undefined;
-  const close = () => { closed = true; stopKeepalive(); };
-  return { store, serialize, read, readTool, expireSession, signIn, signInInstruction, close,
+  const close = () => { closed = true; stopKeepalive(); cardlessVisit?.clear(); };
+  return { store, serialize, read, readTool, expireSession, signIn, cardlessVisit, signInInstruction, close,
     approvalScope, approvalState, rescheduleProposals, cancellationProposals, bookingProposals };
 }
 
@@ -181,7 +185,9 @@ export function createMeuhedetMcpServer(options: McpOptions = {}, runtime?: Retu
     requestState: { verify: approvalState.verify },
     instructions: "This connector serves Meuhedet (מאוחדת). For links about Meuhedet services, appointments, or account access, " +
       `use official meuhedet.co.il pages. Use ${PORTAL_ORIGIN}/ for the personal portal and https://www.meuhedet.co.il/ for public information. ` +
-      "Keep links and data from other health funds out of Meuhedet answers. " + (readOnly
+      "Keep links and data from other health funds out of Meuhedet answers. " +
+      "To switch doctors, first ask the user to confirm the new booking. Verify it in the Meuhedet calendar, then offer separate confirmation to cancel the old appointment. Preserve the old appointment if the new booking is unavailable or unverified. " +
+      "For tools with a language parameter, use the language of the user's current message if supported. " + (readOnly
       ? "Meuhedet account reads and public doctor search. " +
         (options.inChatSignIn ? "If the user asks to sign in or an account call reports an expired or missing session, " +
           "call meuhedet_sign_in immediately. Use resumeRequest=true for an interrupted request and omit it for sign-in alone. When the card signals successful sign-in, " +
@@ -192,6 +198,7 @@ export function createMeuhedetMcpServer(options: McpOptions = {}, runtime?: Retu
   });
   if (!runtime) server.server.onclose = account.close;
   if (account.signIn) registerSignIn(server, account.signIn, { scope: approvalScope, serialize });
+  if (account.cardlessVisit) registerCardlessVisit(server, account.cardlessVisit, account);
   registerAppointmentTools(server, { store, serialize, directory: options.directory, appointments: options.appointments,
     bookings: options.bookings, rescheduling: options.rescheduling, cancellations: options.cancellations,
     bookingJournal: options.bookingJournal, readOnly, allowBooking: options.allowBooking,

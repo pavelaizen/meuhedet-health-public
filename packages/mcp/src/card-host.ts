@@ -1,4 +1,8 @@
 import { chatGptDescription, chatGptTemplate, chatGptWidget } from "./chatgpt-host";
+import * as z from "zod/v4";
+
+export const cardLanguageInput = z.enum(["en", "ru", "he"]).optional()
+  .describe("Language of the current conversation (English, Russian, or Hebrew). Omit for the ChatGPT interface language.");
 
 export function cardToolMetadata(uri: string) {
   return { ui: { resourceUri: uri }, ...chatGptTemplate(uri) };
@@ -12,6 +16,23 @@ export function cardResourceMetadata(description?: string) {
 /** Embedded in the sandboxed resource so neither card needs external scripts. */
 export const cardBridge = `
 ${chatGptWidget}
+const appliedCardVariables = new Set();
+function applyCardHostContext(context) {
+  const root = document.documentElement;
+  if (!root || !context) return;
+  if ((context.theme === "light" || context.theme === "dark") && root.style.colorScheme !== context.theme) {
+    for (const key of appliedCardVariables) root.style.removeProperty(key);
+    appliedCardVariables.clear();
+    root.style.colorScheme = context.theme;
+  }
+  if (typeof context.locale === "string") root.lang = context.locale;
+  for (const [key, value] of Object.entries(context.styles?.variables ?? {})) {
+    if (/^--(?:color-|font-|border-radius-)/.test(key) && typeof value === "string") {
+      root.style.setProperty(key, value);
+      appliedCardVariables.add(key);
+    }
+  }
+}
 function connectCard({ render, teardown, timeoutMs, timeoutMessage, failureMessage }) {
   let nextId = 0, origin = "*";
   const pending = new Map();
@@ -41,6 +62,8 @@ function connectCard({ render, teardown, timeoutMs, timeoutMessage, failureMessa
       } else entry.resolve(data.result);
     } else if (data.method === "ui/notifications/tool-result") {
       render(data.params);
+    } else if (data.method === "ui/notifications/host-context-changed") {
+      applyCardHostContext(data.params);
     } else if (data.method === "ui/resource-teardown" && teardown) {
       teardown();
       send({ id: data.id, result: {} });
@@ -49,6 +72,7 @@ function connectCard({ render, teardown, timeoutMs, timeoutMessage, failureMessa
   async function initialize(name, version) {
     const result = await request("ui/initialize", { appInfo: { name, version },
       appCapabilities: {}, protocolVersion: "2026-01-26" });
+    applyCardHostContext({ theme: window.openai?.theme, locale: window.openai?.locale, ...result?.hostContext });
     send({ method: "ui/notifications/initialized" });
     return result;
   }

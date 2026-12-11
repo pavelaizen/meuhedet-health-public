@@ -42,6 +42,19 @@ export interface PreparedBooking {
   body: { New: NewClinicVisit<ClinicServiceType> };
 }
 export type BookingOutcome = SubmissionOutcome | "booked";
+export interface ReplacementChoice {
+  booking: AppointmentChoice;
+  oldProviderId: string;
+  currentTime: string;
+  oldEndTime: string;
+}
+export interface PreparedReplacement {
+  choice: ReplacementChoice;
+  claimKey: string;
+  review: BookingReview & { currentTime: string; oldDoctor: string; oldClinic: string };
+  body: { New: NewClinicVisit<ClinicServiceType>; Old: ExistingVisit<2> };
+}
+export type BookingResult = BookingOutcome | { state: "existing_appointment"; replacement: PreparedReplacement };
 export interface RescheduleChoice { providerId: string; currentTime: string; newTime: string; }
 export interface RescheduleReview extends RescheduleChoice, ClinicIdentity {
   endTime: string;
@@ -123,25 +136,32 @@ function clinicWizard(value: unknown, id: string, action: "create" | "booking" |
   const messages = (meta.messages ?? {}) as Record<string, unknown>;
   const group = messages.group;
   const groupText = typeof group === "string" ? group.replace(/<[^>]*>/g, " ").replace(/&nbsp;|\s+/g, " ").trim() : "";
-  const referralRequiredForFirstVisit = (action === "reschedule" || action === "booking") &&
+  const referralRequiredForFirstVisit = action !== "create" &&
     groupText === "בביקור ראשון לרופא/ה יש להצטייד בהפניה מרופא/ה מטפל/ת.";
   const supportsClinicVideoNotice = action === "booking" || action === "cancel";
   const preferClinicForMoles = supportsClinicVideoNotice &&
     groupText === "אם מדובר בביקור וידאו או טלפוני שמטרתו התייעצות לגבי שומות – אנחנו ממליצים על ביקור במרפאה.";
   const appointmentTypeMessage = "CreateAppointment 2022 :: AppointmentWizard :: AppointmentSwicher :: Title :: ";
+  // Booking explicitly selects and reviews a clinic slot when the portal offers several formats.
+  const allowedTypes = Array.isArray(session.allowedTypes) ? session.allowedTypes : [];
+  const formatOptions = [...allowedTypes].sort().join("_");
+  const clinicSelection = action === "booking" && serviceType === 2 &&
+    allowedTypes.every(type => type === 0 || type === 1 || type === 2) &&
+    ["0_1", "0_2", "0_1_2"].includes(formatOptions) &&
+    messages.aptType === appointmentTypeMessage + formatOptions;
   const supportedMessages = Object.entries(messages).every(([key, message]) => {
     if (key !== "group" && key !== "aptType" && key !== "subType") return false;
     if (message === null || message === "") return true;
     if (key === "group") return referralRequiredForFirstVisit || preferClinicForMoles;
     if (key !== "aptType" || action === "create") return false;
-    return message === appointmentTypeMessage + "0" || supportsClinicVideoNotice &&
+    return message === appointmentTypeMessage + "0" || clinicSelection || supportsClinicVideoNotice &&
       message === appointmentTypeMessage + "0_1" && Array.isArray(session.allowedTypes) && session.allowedTypes.includes(1);
   });
   if (session.id !== id || session.type !== serviceType || session.appointmentType !== 0 ||
       !Array.isArray(session.allowedTypes) || !session.allowedTypes.includes(0) || details.organizationCode !== 0 ||
       !validPrevalidation || markers.restricted !== false || !noBilling || !supportedMessages ||
       meta.disclaimer !== null || !Array.isArray(context.steps) ||
-      action === "booking" && markers.requireUserAptSelection === true ||
+      action === "booking" && markers.requireUserAptSelection === true && !clinicSelection ||
       serviceType === 6 && markers.requireUserAptSelection !== false)
     throw new UpstreamError("UNSUPPORTED_APPOINTMENT_FLOW");
   const blocks = context.steps.flatMap(value => {
@@ -170,7 +190,7 @@ function visitClaimKey(owner: AccountMemberId, id: string, time: string, service
 }
 
 function existingVisit<Type extends ClinicServiceType>(
-  rows: Record<string, unknown>[], id: string, time: string, action: "reschedule" | "cancel", serviceType: Type,
+  rows: Record<string, unknown>[], id: string, time: string, action: "reschedule" | "cancel" | "replace", serviceType: Type,
 ): ExistingVisit<Type> {
   const matches = rows.filter(row => matchesVisit(row, id, time, serviceType));
   const old = matches[0];
@@ -198,6 +218,7 @@ export class MeuhedetAppointmentClient {
   readonly transport: MeuhedetTransport;
   private readonly prepared = new WeakMap<PreparedAppointment, string>();
   private readonly bookings = new WeakMap<PreparedBooking, { fingerprint: string; owner: AccountMemberId }>();
+  private readonly replacements = new WeakMap<PreparedReplacement, { fingerprint: string; owner: AccountMemberId }>();
   private readonly reschedules = new WeakMap<PreparedReschedule, { fingerprint: string; owner: AccountMemberId }>();
   private readonly cancellations = new WeakMap<PreparedCancellation, { fingerprint: string; owner: AccountMemberId }>();
   constructor(options: TransportOptions & { allowBooking?: boolean; allowReschedule?: boolean; allowCancellation?: boolean } = {}) {
@@ -347,7 +368,7 @@ export class MeuhedetAppointmentClient {
   }
 
   /** The caller must obtain exact human approval and hold the durable slot claim before submitting. */
-  async submitBooking(prepared: PreparedBooking, signal?: AbortSignal): Promise<BookingOutcome> {
+  async submitBooking(prepared: PreparedBooking, signal?: AbortSignal): Promise<BookingResult> {
     if (!this.allowBooking) throw new UpstreamError("BOOKING_DISABLED");
     const original = this.bookings.get(prepared);
     if (!original || original.fingerprint !== JSON.stringify(prepared))
@@ -372,10 +393,89 @@ export class MeuhedetAppointmentClient {
       const matching = rows.filter(row => matchesVisit(row, PoiId, fresh.choice.fromTime, PoiType)).length;
       if (matching === 1) return "booked";
       if (matching > 1) return "outcome_uncertain";
+      if (typeof outcome === "object") {
+        if (this.allowReschedule && PoiType === 2) {
+          try {
+            const conflict = object(outcome.conflict);
+            const oldId = typeof conflict.poiId === "string" || Number.isSafeInteger(conflict.poiId) ? String(conflict.poiId) : "";
+            const oldProviderId = oldId.startsWith("2_") ? oldId : "2_" + oldId;
+            const day = typeof conflict.appointmentDate === "string" ? conflict.appointmentDate.slice(0, 10) : "";
+            const localTime = (value: unknown) => {
+              if (typeof value !== "string" || !/^\d{2}:\d{2}(?::\d{2})?$/.test(value))
+                throw new UpstreamError("REPLACEMENT_UNAVAILABLE");
+              return jerusalemValue(day + "T" + (value.length === 5 ? value + ":00" : value));
+            };
+            calendarDate(day);
+            if (conflict.poiType !== 2 || conflict.appointmentType !== 0)
+              throw new UpstreamError("REPLACEMENT_UNAVAILABLE");
+            const replacement = await this.prepareReplacement({ booking: fresh.choice, oldProviderId,
+              currentTime: localTime(conflict.startTime), oldEndTime: localTime(conflict.endTime) });
+            return { state: "existing_appointment", replacement };
+          } catch { /* A conflict without one verified, eligible old appointment is not a replacement proposal. */ }
+        }
+        return "existing_appointment";
+      }
       return outcome;
     } catch {
       return "outcome_uncertain";
     }
+  }
+
+  /** Read back the old visit and validate the new clinic slot before offering a replacement. */
+  async prepareReplacement(choice: ReplacementChoice): Promise<PreparedReplacement> {
+    if (!this.allowBooking || !this.allowReschedule) throw new UpstreamError("REPLACEMENT_DISABLED");
+    const previous = scheduledProvider(choice.oldProviderId);
+    if (previous.type !== 2 || !choice.booking.providerId.startsWith("2_") ||
+        choice.oldProviderId === choice.booking.providerId || Date.parse(choice.currentTime) <= this.now())
+      throw new UpstreamError("REPLACEMENT_UNAVAILABLE");
+    const owner = await readOwnMember(this.transport);
+    const rows = (await readAppointmentCalendar(this.transport)).map(object);
+    const old = existingVisit(rows, previous.id, choice.currentTime, "replace", 2);
+    const row = rows.find(row => matchesVisit(row, previous.id, choice.currentTime))!;
+    const oldEnd = jerusalemValue(choice.currentTime.slice(0, 10) + String(row.ToTime).slice(10, 19));
+    if (oldEnd !== choice.oldEndTime) throw new UpstreamError("REPLACEMENT_UNAVAILABLE");
+    const confirmedProvider = doctor(await this.read(`/umbraco/api/IndexSearchApi/RecordIndexSearch?poiType=2&id=${encodeURIComponent(choice.oldProviderId)}&calcDistance=false`));
+    if (confirmedProvider.id !== choice.oldProviderId || confirmedProvider.organizationCode !== 0)
+      throw new UpstreamError("REPLACEMENT_UNAVAILABLE");
+    const booking = await this.prepareBooking(choice.booking);
+    const bookingOwner = this.bookings.get(booking)?.owner;
+    if (bookingOwner?.id !== owner.id || bookingOwner.idType !== owner.idType)
+      throw new UpstreamError("ACCOUNT_CONTEXT_MISMATCH");
+    this.bookings.delete(booking);
+    const prepared: PreparedReplacement = {
+      choice: { ...choice, booking: { ...booking.choice } },
+      claimKey: visitClaimKey(owner, previous.id, choice.currentTime),
+      review: { ...booking.review, currentTime: choice.currentTime, oldDoctor: confirmedProvider.name,
+        oldClinic: [confirmedProvider.address, confirmedProvider.city].filter(Boolean).join(", ") },
+      body: { New: booking.body.New,
+        Old: { ...old, StartTime: choice.currentTime, EndTime: oldEnd, ExternalProviderId: "" } },
+    };
+    this.replacements.set(prepared, { owner, fingerprint: JSON.stringify(prepared) });
+    return prepared;
+  }
+
+  /** Called after an explicit replacement approval and a durable claim on the original visit. */
+  async submitReplacement(prepared: PreparedReplacement, signal?: AbortSignal): Promise<RescheduleOutcome> {
+    if (!this.allowBooking || !this.allowReschedule) throw new UpstreamError("REPLACEMENT_DISABLED");
+    const approved = this.replacements.get(prepared);
+    if (!approved || approved.fingerprint !== JSON.stringify(prepared))
+      throw new UpstreamError("REPLACEMENT_PROPOSAL_CHANGED");
+    this.replacements.delete(prepared);
+    const owner = await readOwnMember(this.transport);
+    if (owner.id !== approved.owner.id || owner.idType !== approved.owner.idType)
+      throw new UpstreamError("ACCOUNT_CONTEXT_MISMATCH");
+    if (signal?.aborted) throw new UpstreamError("RESCHEDULE_CANCELLED");
+    await this.sendVisitChange("update", prepared.body);
+    try {
+      const member = await readOwnMember(this.transport);
+      if (member.id !== owner.id || member.idType !== owner.idType) return "outcome_uncertain";
+      const rows = (await readAppointmentCalendar(this.transport)).map(object);
+      const oldCount = rows.filter(row => matchesVisit(row, prepared.body.Old.PoiId, prepared.choice.currentTime)).length;
+      const newCount = rows.filter(row => matchesVisit(row, prepared.body.New.PoiId, prepared.choice.booking.fromTime)).length;
+      if (oldCount === 0 && newCount === 1) return "rescheduled";
+      if (oldCount === 1 && newCount === 0) return "old_appointment_observed";
+    } catch { /* Reconcile the calendar before attempting another change. */ }
+    return "outcome_uncertain";
   }
 
   /** The caller must obtain human approval and hold a durable attempt claim before invoking this. */
@@ -482,9 +582,10 @@ export class MeuhedetAppointmentClient {
     if (!this.allowBooking) throw new UpstreamError("BOOKING_DISABLED");
     if (this.prepared.get(prepared) !== JSON.stringify(prepared)) throw new UpstreamError("BOOKING_PREPARATION_INVALID");
     this.prepared.delete(prepared);
-    return this.sendBooking(prepared.body);
+    const outcome = await this.sendBooking(prepared.body);
+    return typeof outcome === "object" ? "existing_appointment" : outcome;
   }
-  private async sendBooking(body: PreparedBooking["body"]): Promise<SubmissionOutcome> {
+  private async sendBooking(body: PreparedBooking["body"]): Promise<SubmissionOutcome | { conflict: unknown }> {
     const url = new URL("/api/appointment/create?session=undefined", PORTAL_ORIGIN);
     try {
       const response = await this.transport.request(url, { method: "POST", redirect: "manual", body: JSON.stringify(body), headers: {
@@ -492,8 +593,8 @@ export class MeuhedetAppointmentClient {
       } });
       if (!response.ok || !response.headers.get("content-type")?.includes("json")) { await response.body?.cancel(); return "outcome_uncertain"; }
       const result = object(JSON.parse(await readCapped(response)));
-      if (result.existingAppointment) return "existing_appointment";
       if ("Message" in result || "ModelState" in result || "error" in result) return "outcome_uncertain";
+      if (result.existingAppointment) return { conflict: result.existingAppointment };
       return "submitted_unverified";
     } catch { return "outcome_uncertain"; }
   }

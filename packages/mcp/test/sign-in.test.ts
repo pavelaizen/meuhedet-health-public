@@ -37,7 +37,11 @@ it("exposes a native UI resource and keeps credential submission tools app-only"
   const tools = (await f.client.listTools()).tools;
   const launcher = tools.find(tool => tool.name === "meuhedet_sign_in")!;
   const action = tools.find(tool => tool.name === "meuhedet_sign_in_action")!;
-  expect(launcher.inputSchema.properties).toEqual({ resumeRequest: { type: "boolean" } });
+  expect(launcher.inputSchema.properties).toMatchObject({
+    resumeRequest: { type: "boolean" }, language: { enum: ["en", "ru", "he"] },
+  });
+  const localized = await f.client.callTool({ name: "meuhedet_sign_in", arguments: { language: "ru" } });
+  expect(localized._meta?.language).toBe("ru");
   expect(action._meta).toEqual({ ui: { visibility: ["app"] } });
   const uri = (launcher._meta?.ui as { resourceUri: string }).resourceUri;
   const resource = await f.client.readResource({ uri });

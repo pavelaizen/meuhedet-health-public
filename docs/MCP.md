@@ -32,6 +32,8 @@ After Meuhedet verifies a booking, move or cancellation, the card offers a separ
 
 ## Hosting the cards in another chat client
 
+The cards use the MCP Apps host's light or dark theme and style variables when supplied. For a conversation in English, Russian, or Hebrew, pass `language: "en"`, `"ru"`, or `"he"` to a card's launch tool. If omitted, the card uses the host's locale when available. The SMS field offers the mobile keyboard's one-time-code suggestion when supported.
+
 The independent `@meuhedet/cards` workspace contains the appointment and SMS views. The built package exposes them at `meuhedet-health/cards`. They can run with a browser adapter supplied by another client. The views receive plain appointment and sign-in data, display the form, and forward the user's actions to that adapter.
 
 Import `renderAppointmentCard(action, hostScript)` or `renderSignInCard(hostScript)`. Supply trusted application code defining `connectAppointmentCard` or `connectSignInCard` according to the exported TypeScript contracts. Deliver the initial data during `start`. Handle confirmations and SMS through a private, authenticated backend. Keep capability tokens and credentials out of conversation messages. A host can omit widget-state persistence by returning `undefined` from `savedState` and using a no-op `saveState`. Advertise file download support only when the host implements it.

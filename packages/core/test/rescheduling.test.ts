@@ -49,7 +49,7 @@ async function fixture(options: {
   memberMatches?: boolean;
   result?: (typeof old)[];
   targetSlot?: { fromTime: string; toTime: string };
-  cancellationNotice?: "dermatology" | "unknown";
+  cancellationNotice?: "dermatology" | "referral" | "unknown";
   laboratory?: boolean;
 } = {}) {
   const service = options.laboratory ? { ServiceId: "000123", ServiceType: 6 } : { ServiceId: "demo", ServiceType: 2 };
@@ -80,15 +80,17 @@ async function fixture(options: {
     });
     if (path === `/api/appointment/start/${servicePath}/delete`) return json({
       session: { id: service.ServiceId, type: service.ServiceType, appointmentType: 0,
-        allowedTypes: options.cancellationNotice ? [0, 1] : [0], prevalidation: null },
+        allowedTypes: options.cancellationNotice === "dermatology" || options.cancellationNotice === "unknown" ? [0, 1] : [0],
+        prevalidation: null },
       details: { organizationCode: 0, name: "Example lab", fullAddress: "1 Example St, Example City" },
       markers: { restricted: false, requireUserAptSelection: false },
       meta: { billing: null, disclaimer: null, messages: {
         group: options.cancellationNotice === "dermatology"
           ? "אם מדובר בביקור וידאו או טלפוני שמטרתו התייעצות לגבי שומות – אנחנו ממליצים על ביקור במרפאה."
-          : options.cancellationNotice === "unknown" ? "Unsupported cancellation conditions" : "",
+          : options.cancellationNotice === "referral" ? "<p>בביקור ראשון לרופא/ה יש להצטייד בהפניה מרופא/ה מטפל/ת.</p>"
+            : options.cancellationNotice === "unknown" ? "Unsupported cancellation conditions" : "",
         aptType: "CreateAppointment 2022 :: AppointmentWizard :: AppointmentSwicher :: Title :: " +
-          (options.cancellationNotice ? "0_1" : "0"),
+          (options.cancellationNotice === "dermatology" || options.cancellationNotice === "unknown" ? "0_1" : "0"),
         subType: "",
       } },
       steps: [{ blocks: ["cancel.block"] }],
@@ -289,6 +291,13 @@ it("prepares an in-clinic dermatology cancellation with the observed video notic
 it("still rejects unknown cancellation conditions for a clinic offering video visits", async () => {
   const f = await fixture({ cancellationEnabled: true, cancellationNotice: "unknown" });
   await expect(f.client.prepareCancellation(cancelChoice)).rejects.toMatchObject({ code: "UNSUPPORTED_APPOINTMENT_FLOW" });
+  expect(f.cancellations()).toHaveLength(0);
+});
+
+it("prepares cancellation with the portal's first-visit referral reminder", async () => {
+  const f = await fixture({ cancellationEnabled: true, cancellationNotice: "referral" });
+  const prepared = await f.client.prepareCancellation(cancelChoice);
+  expect(prepared.review).toMatchObject(cancelChoice);
   expect(f.cancellations()).toHaveLength(0);
 });
 
