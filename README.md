@@ -88,3 +88,7 @@ import { MeuhedetAuth, MeuhedetClient } from "meuhedet-health";
 ```
 
 Run `npm run check` for type checking, the build and tests. The project is licensed under MIT. See the [CLI reference](docs/CLI.md), [MCP setup](docs/MCP.md), [source and validation notes](docs/API-SOURCES.md), and [license](LICENSE).
+
+## Attribution
+
+Based on [orgoldfus/meuhedet-health](https://github.com/orgoldfus/meuhedet-health), which adapted [Oren Yomtov’s Maccabi Health](https://github.com/orenyomtov/maccabi-health) for Meuhedet.
