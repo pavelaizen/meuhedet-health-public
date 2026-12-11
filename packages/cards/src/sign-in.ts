@@ -11,13 +11,15 @@ export function renderSignInCard(hostScript: string): string {
     <div id="fields"></div>
     <div class="actions"><button id="submit" type="submit">Send SMS code</button><button id="cancel" type="button">Cancel</button><button id="forget" type="button" hidden>Use different details</button></div>
   </form>
+  <button id="resume" type="button" hidden>Continue my request</button>
   <p id="message" role="status" aria-live="polite">Connecting to the local client…</p>
   <p class="privacy">The private connector sends the SMS code to Meuhedet and saves the resulting session. Enter the code in this form. Sign-in expires after ten minutes.</p>
 </section>
 <script>
 const form=document.getElementById('form'),fields=document.getElementById('fields'),submit=document.getElementById('submit'),cancel=document.getElementById('cancel'),message=document.getElementById('message'),forget=document.getElementById('forget');
 ${hostScript}
-let flowId, step, hasSavedDetails = false;
+let flowId, step, hasSavedDetails = false, resumeAfterSignIn = false;
+const resume = document.getElementById("resume");
 const host = connectSignInCard(render);
 function signInMessage(code) {
   if (code === 'SIGN_IN_IN_PROGRESS') return 'Continue sign-in in the chat where you opened it.';
@@ -28,7 +30,7 @@ function signInMessage(code) {
   return typeof code === 'string' && /^[A-Z][A-Z0-9_]{2,54}$/.test(code)
     ? 'Sign-in could not continue (' + code + ').' : 'Sign-in could not continue.';
 }
-function render(data){if(!data)return;flowId=data.flowId||flowId;step=data.state;hasSavedDetails=!!data.hasSavedDetails;forget.hidden=data.savedProfileOnly||step!=='credentials'||!hasSavedDetails;message.textContent=data.error?signInMessage(data.error.code):'';form.hidden=!['credentials','otp'].includes(step);if(step==='credentials'){document.getElementById('intro').textContent=hasSavedDetails?'Send a new SMS code using your saved ID and phone number.':'Enter your details to receive an SMS sign-in code.';fields.innerHTML=hasSavedDetails?'':'<label for="username">ID number</label><input id="username" name="username" inputmode="numeric" pattern="[0-9]{5,9}" maxlength="9" autocomplete="off" required><label for="phone">Mobile number</label><input id="phone" name="mobilePhoneNumber" type="tel" pattern="05[0-9]{8}" maxlength="10" autocomplete="off" required>';submit.textContent='Send SMS code'}else if(step==='otp'){document.getElementById('title').textContent='Check your phone';document.getElementById('intro').textContent='Enter the code sent by Meuhedet.';fields.innerHTML='<label for="code">SMS code</label><input id="code" name="code" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" autocomplete="one-time-code" required>';submit.textContent='Connect account';document.getElementById('code').focus()}else{fields.replaceChildren();document.getElementById('title').textContent=step==='complete'?'Your account is connected':step==='working'?'Connecting your account':'Sign-in ended';document.getElementById('intro').textContent=step==='complete'?'You can now ask your assistant to check your appointments.':step==='working'?'Please wait for sign-in to finish.':'Ask your agent to open a new sign-in form.'}}
+function render(data){if(!data)return;flowId=data.flowId||flowId;step=data.state;resumeAfterSignIn=data.resumeRequest??resumeAfterSignIn;resume.hidden=step!=='complete'||!host.resume;hasSavedDetails=!!data.hasSavedDetails;forget.hidden=data.savedProfileOnly||step!=='credentials'||!hasSavedDetails;message.textContent=data.error?signInMessage(data.error.code):'';form.hidden=!['credentials','otp'].includes(step);if(step==='credentials'){document.getElementById('intro').textContent=hasSavedDetails?'Send a new SMS code using your saved ID and phone number.':'Enter your details to receive an SMS sign-in code.';fields.innerHTML=hasSavedDetails?'':'<label for="username">ID number</label><input id="username" name="username" inputmode="numeric" pattern="[0-9]{5,9}" maxlength="9" autocomplete="off" required><label for="phone">Mobile number</label><input id="phone" name="mobilePhoneNumber" type="tel" pattern="05[0-9]{8}" maxlength="10" autocomplete="off" required>';submit.textContent='Send SMS code'}else if(step==='otp'){document.getElementById('title').textContent='Check your phone';document.getElementById('intro').textContent='Enter the code sent by Meuhedet.';fields.innerHTML='<label for="code">SMS code</label><input id="code" name="code" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" autocomplete="one-time-code" required>';submit.textContent=resumeAfterSignIn&&host.resume?'Connect and continue':'Connect account';document.getElementById('code').focus()}else{fields.replaceChildren();document.getElementById('title').textContent=step==='complete'?'Your account is connected':step==='working'?'Connecting your account':'Sign-in ended';document.getElementById('intro').textContent=step==='complete'?(host.resume?'Continue your previous request in this chat.':'You can now continue your previous request in the chat.'):step==='working'?'Please wait for sign-in to finish.':'Ask your agent to open a new sign-in form.'}}
 async function action(name,data={}){if(!flowId)throw Error('Ask your agent to open a new sign-in form.');return host.act({flowId,action:name,...data})}
 async function recover(error) {
   message.textContent = 'Checking whether the sign-in step completed…';
@@ -54,6 +56,7 @@ form.addEventListener('submit', async event => {
   submit.disabled = true;
   cancel.disabled = true;
   forget.disabled = true;
+  const submittedStep = step;
   message.textContent = step === 'credentials' ? 'Requesting your SMS code…' : 'Connecting your account…';
   try {
     render(await action(step === 'credentials' && hasSavedDetails ? 'saved' : step, data));
@@ -65,9 +68,22 @@ form.addEventListener('submit', async event => {
     cancel.disabled = false;
     forget.disabled = false;
   }
+  if (submittedStep === 'otp' && resumeAfterSignIn) await continueRequest();
 });
 cancel.addEventListener('click',async()=>{try{render(await action('cancel'))}catch(error){fields.replaceChildren();form.hidden=true;message.textContent=error.message}});
 forget.addEventListener('click',async()=>{forget.disabled=true;try{render(await action('forget'))}catch(error){message.textContent=error.message}finally{forget.disabled=false}});
+async function continueRequest() {
+  if (step !== 'complete' || resume.disabled || !host.resume) return;
+  resume.disabled = true;
+  try {
+    await host.resume();
+    message.textContent = 'The chat can now continue your request.';
+  } catch {
+    resume.disabled = false;
+    message.textContent = 'Send “Continue my Meuhedet request” in this chat.';
+  }
+}
+resume.addEventListener('click', async event => { if (event.isTrusted) await continueRequest(); });
 host.start(document.getElementById('sign-in')).catch(error=>{message.textContent=error.message});
 </script>`;
 }

@@ -39,6 +39,7 @@ export async function runMcp(args: string[]): Promise<number> {
         rescheduleCard: process.env.MEUHEDET_HTTP_RESCHEDULE_CARD === "1",
         appointmentCards: process.env.MEUHEDET_HTTP_APPOINTMENT_CARDS === "1",
         inChatSignIn: process.env.MEUHEDET_HTTP_SIGN_IN === "1",
+        allowInitialSignInProfile: process.env.MEUHEDET_HTTP_SIGN_IN_ALLOW_ENROLLMENT === "1",
         allowCancellation: process.env.MEUHEDET_HTTP_CANCELLATION === "1",
         keepSessionAlive: process.env.MEUHEDET_SESSION_KEEPALIVE === "1",
       }), null);

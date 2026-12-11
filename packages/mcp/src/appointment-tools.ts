@@ -30,6 +30,7 @@ export interface AppointmentToolsOptions {
   bookingJournal?: BookingJournal;
   readOnly?: boolean;
   expireSession?: () => Promise<void>;
+  signInInstruction?: string;
   allowBooking?: boolean;
   allowNewAppointments?: boolean;
   allowReschedule?: boolean;
@@ -56,7 +57,11 @@ export function registerAppointmentTools(server: McpServer, options: Appointment
   async function safe(work: () => Promise<CallToolResult>) {
     try { return await work(); }
     catch (error) {
-      if (error instanceof ReauthenticationRequired) proposals.clear();
+      if (error instanceof ReauthenticationRequired) {
+        proposals.clear();
+        if (options.signInInstruction)
+          return { ...output({ error: { code: error.code, instruction: options.signInInstruction } }), isError: true };
+      }
       return failure(error instanceof MeuhedetError ? error.code : "APPOINTMENT_OPERATION_FAILED");
     }
   }

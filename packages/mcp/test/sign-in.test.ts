@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { MeuhedetSession } from "@meuhedet/core";
 import { createMeuhedetMcpServer } from "../src/tools";
 import { createMeuhedetHttpMcp } from "../src/http";
-import type { LoginDetails } from "../src/sign-in";
+import { createSignInRuntime, type LoginDetails } from "../src/sign-in";
 import { Script } from "node:vm";
 import { signInComponent } from "../src/sign-in-component";
 
@@ -37,7 +37,7 @@ it("exposes a native UI resource and keeps credential submission tools app-only"
   const tools = (await f.client.listTools()).tools;
   const launcher = tools.find(tool => tool.name === "meuhedet_sign_in")!;
   const action = tools.find(tool => tool.name === "meuhedet_sign_in_action")!;
-  expect(launcher.inputSchema.properties).toEqual({});
+  expect(launcher.inputSchema.properties).toEqual({ resumeRequest: { type: "boolean" } });
   expect(action._meta).toEqual({ ui: { visibility: ["app"] } });
   const uri = (launcher._meta?.ui as { resourceUri: string }).resourceUri;
   const resource = await f.client.readResource({ uri });
@@ -79,9 +79,12 @@ it.each(["otp", "complete"] as const)("checks whether the OTP was processed afte
       ResizeObserver: class { observe() {} }, setTimeout, clearTimeout,
   });
   receive({ source: parent, origin: "https://chatgpt.com", data: { jsonrpc: "2.0", method: "ui/notifications/tool-result",
-    params: { structuredContent: { state: "otp" }, _meta: { flowId: "test-capability" } } } });
+    params: { structuredContent: { state: "otp" }, _meta: { flowId: "test-capability", resumeRequest: true } } } });
   await handlers.get("form:submit")!({ preventDefault() {}, isTrusted: true });
   expect(requests.flatMap(req => req.params?.arguments?.action ?? [])).toEqual(["otp", "state"]);
+  const followUps = requests.filter(req => req.method === "ui/message");
+  expect(followUps).toHaveLength(recoveredState === "complete" ? 1 : 0);
+  expect(JSON.stringify(followUps)).not.toMatch(/123456|test-capability/);
   expect(getElementById("form").hidden).toBe(recoveredState === "complete");
   expect(getElementById("message").textContent).not.toContain("123456");
   if (recoveredState === "otp") expect(getElementById("message").textContent).toContain("-32000");
@@ -202,10 +205,10 @@ it.each(["ChatGPT", "custom host"])("binds the HTTP sign-in flow to a conversati
     const { tools } = await client.listTools();
     expect(tools.find(tool => tool.name === "meuhedet_sign_in")?.annotations?.readOnlyHint).toBe(true);
     expect(tools.find(tool => tool.name === "meuhedet_sign_in_action")?._meta?.ui).toEqual({ visibility: ["app"] });
-    const start = () => client.callTool({ name: "meuhedet_sign_in", arguments: {} });
+    const start = () => client.callTool({ name: "meuhedet_sign_in", arguments: { resumeRequest: true } });
     const started = await start();
     const flowId = started._meta?.flowId;
-    expect(started._meta).toMatchObject({ hasSavedDetails: true, savedProfileOnly: true });
+    expect(started._meta).toMatchObject({ hasSavedDetails: true, savedProfileOnly: true, resumeRequest: true });
     expect(JSON.stringify(started)).not.toContain(details.mobilePhoneNumber);
     expect(beginLogin).not.toHaveBeenCalled();
     const action = (action: string, fields = {}) => client.callTool({ name: "meuhedet_sign_in_action", arguments: { flowId, action, ...fields } });
@@ -230,4 +233,46 @@ it.each(["ChatGPT", "custom host"])("binds the HTTP sign-in flow to a conversati
     expect(completeLogin).toHaveBeenCalledExactlyOnceWith("demo-challenge", "123456");
     expect(save).toHaveBeenCalledExactlyOnceWith(session);
   } finally { await client.close(); http.close(); }
+});
+
+it("enrolls the first profile in an opted-in private instance and retains it for renewal", async () => {
+  const details = { username: "123456789", mobilePhoneNumber: "0521234567" };
+  const session = { provider: "meuhedet", version: 1, authenticatedAt: "2026-01-01", cookies: {} } as MeuhedetSession;
+  let saved: MeuhedetSession | null = null;
+  let profile: LoginDetails | null = null;
+  const saveProfile = vi.fn(async (value: LoginDetails) => { profile = value; });
+  const beginLogin = vi.fn(async () => ({ id: "example-challenge" }));
+  const completeLogin = vi.fn(async () => session);
+  const options = {
+    savedProfileOnly: true,
+    store: { load: async () => saved, save: async (value: MeuhedetSession) => { saved = value; }, delete: async () => { saved = null; } },
+    profileStore: { load: async () => profile, save: saveProfile, delete: async () => { profile = null; } },
+    createAuth: () => ({ beginLogin, completeLogin, cancelLogin: async () => {} }),
+  };
+  expect((await createSignInRuntime(options).start("owner-chat")).structuredContent)
+    .toMatchObject({ error: { code: "SIGN_IN_PROFILE_REQUIRED" } });
+  const runtime = createSignInRuntime({ ...options, allowInitialProfile: true });
+  const started = await runtime.start("owner-chat");
+  expect(started.structuredContent).toEqual({ state: "credentials" });
+  expect(started._meta).toMatchObject({ hasSavedDetails: false });
+  expect(started._meta?.savedProfileOnly).toBeUndefined();
+
+  const flowId = started._meta?.flowId as string;
+  expect((await runtime.act("other-chat", { flowId, action: "credentials", ...details })).isError).toBe(true);
+  expect(beginLogin).not.toHaveBeenCalled();
+  expect((await runtime.act("owner-chat", { flowId, action: "credentials", ...details })).structuredContent).toEqual({ state: "otp" });
+  expect(saveProfile).not.toHaveBeenCalled();
+  expect(saved).toBeNull();
+  expect((await runtime.act("owner-chat", { flowId, action: "otp", code: "123456" })).structuredContent).toEqual({ state: "complete" });
+  expect(saved).toEqual(session);
+  expect(saveProfile).toHaveBeenCalledExactlyOnceWith(details);
+
+  await options.store.delete();
+  const renewed = await runtime.start("owner-chat");
+  expect(renewed._meta).toMatchObject({ hasSavedDetails: true, savedProfileOnly: true });
+  const nextId = renewed._meta?.flowId as string;
+  expect((await runtime.act("owner-chat", { flowId: nextId, action: "forget" })).isError).toBe(true);
+  expect((await runtime.act("owner-chat", { flowId: nextId, action: "credentials", ...details })).isError).toBe(true);
+  expect((await runtime.act("owner-chat", { flowId: nextId, action: "saved" })).structuredContent).toEqual({ state: "otp" });
+  expect(beginLogin).toHaveBeenCalledTimes(2);
 });

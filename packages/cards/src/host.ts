@@ -33,9 +33,11 @@ export interface SignInView {
   flowId?: string;
   hasSavedDetails?: boolean;
   savedProfileOnly?: boolean;
+  resumeRequest?: boolean;
 }
 export type ConnectSignInCard = (render: (view: SignInView) => void) => {
   start(element: HTMLElement): Promise<void>;
+  resume?(): Promise<void>;
   act(input: {
     flowId: string;
     action: "credentials" | "saved" | "otp" | "cancel" | "forget" | "state";

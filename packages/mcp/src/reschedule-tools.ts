@@ -77,6 +77,8 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
       if (error instanceof ReauthenticationRequired) {
         proposals.clear();
         await options.expireSession?.();
+        if (options.signInInstruction)
+          return { ...output({ error: { code: error.code, instruction: options.signInInstruction } }), isError: true };
       }
       return { ...output({ error: { code: error instanceof MeuhedetError ? error.code : upper + "_FAILED" } }), isError: true };
     }

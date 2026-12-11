@@ -96,6 +96,38 @@ export function futureAppointmentsOutput(value: unknown) {
   }) };
 }
 
+export function pastAppointmentsOutput(rows: unknown[], historyFrom: string, query: {
+  fromDate?: string; toDate?: string; specialty?: string; doctor?: string; limit?: number;
+}) {
+  const from = query.fromDate && query.fromDate > historyFrom ? query.fromDate : historyFrom;
+  const doctorFilter = query.doctor?.toLowerCase();
+  const specialtyFilter = query.specialty?.toLowerCase();
+  const matches = rows.flatMap(item => {
+    const row = object(item);
+    if (row.Visible !== true) return [];
+    const date = typeof row.VisitDate === "string" ? row.VisitDate.slice(0, 10) : "";
+    if (!calendarDay(date)) throw new UpstreamError("UNEXPECTED_RESPONSE_SHAPE");
+    if (date < from || (query.toDate && date > query.toDate)) return [];
+    const { ProviderName: doctor, SpecialityName, ProviderSpecialityName, SubSpecialityName, LocationName: clinic } =
+      select(row, ["ProviderName", "SpecialityName", "ProviderSpecialityName", "SubSpecialityName", "LocationName"]);
+    const specialties = [SpecialityName, ProviderSpecialityName, SubSpecialityName];
+    if (doctorFilter && !(typeof doctor === "string" && doctor.toLowerCase().includes(doctorFilter))) return [];
+    if (specialtyFilter && !specialties.some(name => typeof name === "string" && name.toLowerCase().includes(specialtyFilter))) return [];
+    const specialty = specialties.find(name => typeof name === "string" && name.trim());
+    const clock = typeof row.VisitTime === "string" ? row.VisitTime.split("T").at(-1) : undefined;
+    const time = clock && clockTime.test(clock) ? clock : "";
+    return [{ date, time, doctor, specialty, clinic }];
+  });
+  matches.sort((a, b) => b.date.localeCompare(a.date) || b.time.localeCompare(a.time));
+  return {
+    historyFrom,
+    total: matches.length,
+    appointments: matches.slice(0, query.limit ?? 20).map(({ time, ...row }) => ({
+      ...row, ...(time ? { time: time.slice(0, 5) } : {}),
+    })),
+  };
+}
+
 function ownRows(value: unknown, member: AccountMemberId) {
   return array(value).map(object).filter(row => row.CustomerId === member.id && row.CustomerIdType === member.idType);
 }

@@ -148,8 +148,20 @@ it("returns only selected clinical fields from the read-only catalog", async () 
     AppointmentType: 0, ServiceId: "000123", ServiceType: 6, ProviderEntry: { Id: "2_other" },
     ExternalAppointmentId: "synthetic private data",
   }], MemberDetails: { name: "synthetic private data" }, TemporaryApprovalCode: "synthetic private data" };
+  const pastRow = { VisitDate: "2026-02-28T00:00:00", VisitTime: "0001-01-01T09:30:00", Visible: true,
+    ProviderName: "Dr. Example", SpecialityName: "עיניים", LocationName: "Example Clinic", CustomerId: "synthetic private data" };
+  const pastAppointments = vi.fn(async () => [
+    { ...pastRow, VisitTime: "0001-01-01T08:30:00" },
+    { ...pastRow, VisitTime: "0001-01-01T10:30:00", Visible: false },
+    { ...pastRow, VisitDate: "2026-03-01" },
+    { ...pastRow, VisitDate: "2026-02-27", VisitTime: null },
+    { ...pastRow, ProviderName: "Dr. Other", VisitTime: "11:00" },
+    { ...pastRow, SpecialityName: "Family medicine", VisitTime: "12:00" },
+    pastRow,
+  ]);
   const server = createMeuhedetMcpServer({
     readOnly: true,
+    now: () => Date.parse("2026-06-01T12:00:00Z"),
     store: { load: async () => saved, save: async () => {}, delete: async () => {} },
     connect: () => ({
       exportSession: async () => saved,
@@ -163,7 +175,7 @@ it("returns only selected clinical fields from the read-only catalog", async () 
           { recordType: 3, title: "synthetic private data", single: { value: " ", remark: "synthetic private data" } },
         ] }] },
       ] }),
-      futureAppointments: async () => appointments, dashboardAppointments,
+      futureAppointments: async () => appointments, dashboardAppointments, pastAppointments,
       ownMemberId: async () => ({ id: "test-member", idType: 1 }),
       activeMedicines: empty, medicineApprovals: empty, purchasedMedicines: empty, prescriptionHistory: empty,
       prescriptions: empty, visitApprovals: empty, visitReferrals: empty,
@@ -192,6 +204,16 @@ it("returns only selected clinical fields from the read-only catalog", async () 
     expect(dashboardAppointments).not.toHaveBeenCalled();
     expect(JSON.stringify(future)).not.toContain("2030-02-18");
     for (const response of [list, detail, future]) expect(JSON.stringify(response)).not.toContain("synthetic private data");
+    const history = await client.callTool({ name: "meuhedet_past_appointments", arguments: {
+      fromDate: "2026-02-27", toDate: "2026-02-28", specialty: "עיניים", doctor: "example", limit: 3,
+    } });
+    expect(pastAppointments).toHaveBeenCalledWith("2024-06-01");
+    const past = { date: "2026-02-28", doctor: "Dr. Example", specialty: "עיניים", clinic: "Example Clinic" };
+    expect(history.structuredContent).toEqual({ historyFrom: "2024-06-01", total: 3, appointments: [
+      { ...past, time: "09:30" }, { ...past, time: "08:30" }, { ...past, date: "2026-02-27" },
+    ] });
+    const latest = await client.callTool({ name: "meuhedet_past_appointments", arguments: { toDate: "2026-02-28", specialty: "עיניים", doctor: "example", limit: 1 } });
+    expect(latest.structuredContent).toMatchObject({ total: 3, appointments: [{ ...past, time: "09:30" }] });
     summary = { Stickers: [{ TestDate: "2026-02-28" }] };
     const missingReference = await client.callTool({ name: "meuhedet_lab_stickers", arguments: {} });
     expect(missingReference.structuredContent).toMatchObject({ error: { code: "UNEXPECTED_RESPONSE_SHAPE" } });
@@ -229,6 +251,15 @@ it("exposes only the owner's referral summaries, prescription details and doctor
         DocumentTypeDesc: "Laboratory referral", DocumentDescription: "Follow-up", DocumentGuid: "sensitive-private-field" }] }),
       prescriptionHistory: prescriptions,
       familyDoctorRequest: async () => ({ doctors: [] }),
+      visitSummaries: async ({ fromDate, doctor } = {}) => {
+        expect(fromDate).toBe("2026-09-03");
+        expect(doctor).toBe("Dr. Test");
+        return { total: 1, summaries: [{ date: "2026-09-03", doctor: "Dr. Test", specialty: "Example specialty", documentRef: "a".repeat(64) }] };
+      },
+      visitSummaryDocument: async reference => {
+        expect(reference).toBe("a".repeat(64));
+        return { bytes: Buffer.from("synthetic image"), mime: "image/png", name: "Visit summary" };
+      },
       doctorCorrespondence: async () => ({ Items: [
         { ...ownCase, CustomerId: "synthetic-other", LoginCustomerId: "synthetic-other", DoctorResponse: { DetailedDesc: "sensitive-private-field" } }, ownCase,
       ], Pending: [{ ...ownCase, DoctorResponse: null, Status: 1 }], HiddenItems: [{ ...ownCase, CustomerReferenceRequest: "sensitive-private-field" }] }),
@@ -265,6 +296,15 @@ it("exposes only the owner's referral summaries, prescription details and doctor
       expect(result.isError).toBeFalsy();
       expect(JSON.stringify(result)).not.toMatch(/sensitive-private-field|synthetic-owner|synthetic-other/);
     }
+    const visits = await client.callTool({ name: "meuhedet_visit_summaries",
+      arguments: { fromDate: "2026-09-03", doctor: "Dr. Test" } });
+    expect(visits.structuredContent).toMatchObject({ total: 1, summaries: [{ documentRef: "a".repeat(64) }] });
+    const invalidVisit = await client.callTool({ name: "meuhedet_visit_summaries",
+      arguments: { fromDate: "2026-09-04", toDate: "2026-09-03" } });
+    expect(invalidVisit.isError).toBe(true);
+    const visitDoc = await client.callTool({ name: "meuhedet_read_visit_summary", arguments: { documentRef: "a".repeat(64) } });
+    expect(visitDoc.structuredContent).toEqual({ name: "Visit summary", page: 1, pages: 1 });
+    expect(visitDoc.content).toContainEqual({ type: "image", mimeType: "image/png", data: Buffer.from("synthetic image").toString("base64") });
     delegated = true;
     const denied = await client.callTool({ name: "meuhedet_prescription_history", arguments: {} });
     expect(denied.structuredContent).toMatchObject({ error: { code: "ACCOUNT_CONTEXT_MISMATCH" } });

@@ -4,6 +4,7 @@ import type { MeuhedetSession } from "./session";
 import { MeuhedetTransport, PORTAL_ORIGIN, readCapped, readCappedBytes, type TransportOptions } from "./transport";
 import { replyDocuments } from "./doctor-documents";
 import { object } from "./directory";
+import { visitSummaryRows, type VisitSummaryQuery } from "./visit-summaries";
 
 export interface AccountMemberId { id: string; idType: number; }
 
@@ -62,6 +63,16 @@ export class MeuhedetClient {
     return readClinical(this.transport, new URL("/umbraco/api/PersonalDashboardApi/Apponitments", PORTAL_ORIGIN), { method: "POST" }, "Items");
   }
   async futureAppointments(): Promise<unknown> { return this.#read("AppointmentApi/FutureAppointmentsOnly", true); }
+  async pastAppointments(fromDate: string): Promise<unknown[]> {
+    const date = shiftedIso(localDay(fromDate));
+    await this.ownMemberId();
+    const value = await readClinical(this.transport, new URL("/umbraco/api/AppointmentApi/PastAppointmentsOnly", PORTAL_ORIGIN), {
+      method: "POST",
+      body: JSON.stringify({ FromDate: date }),
+    });
+    if (!Array.isArray(value)) throw new UpstreamError("UNEXPECTED_RESPONSE_SHAPE");
+    return value;
+  }
   async visitApprovals(): Promise<unknown> { return this.#read("OnlineCommunicationApi/GetVisitsApprovals"); }
   async visitReferrals(): Promise<unknown> { return this.#read("OnlineCommunicationApi/GetVisitsRefs"); }
   async ownMemberId(): Promise<AccountMemberId> { return readOwnMember(this.transport); }
@@ -88,6 +99,45 @@ export class MeuhedetClient {
     } : {}) };
   }
 
+  async #ownVisitSummaries() {
+    const member = await this.ownMemberId();
+    const url = new URL("/api/visits/products/summaries", PORTAL_ORIGIN);
+    const response = await readClinical(this.transport, url, { headers: { "x-node-id": "41811" } }, "summaries") as {
+      summaries: unknown[];
+    };
+    return visitSummaryRows(response.summaries, member);
+  }
+
+  async visitSummaries({ fromDate, toDate, doctor, limit = 20 }: VisitSummaryQuery = {}) {
+    if (fromDate) localDay(fromDate);
+    if (toDate) localDay(toDate);
+    if (fromDate && toDate && fromDate > toDate) throw new UpstreamError("INVALID_DATE_RANGE");
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new UpstreamError("INVALID_VISIT_SUMMARY_LIMIT");
+    const rows = await this.#ownVisitSummaries();
+    const references = new Map<string, number>();
+    for (const { documentRef } of rows) references.set(documentRef, (references.get(documentRef) ?? 0) + 1);
+    const name = doctor?.trim().toLowerCase();
+    const matches = rows.filter(row => (!fromDate || row.date >= fromDate) && (!toDate || row.date <= toDate) &&
+      (!name || row.doctor.toLowerCase().includes(name)));
+    return {
+      total: matches.length,
+      summaries: matches.sort((a, b) => b.date.localeCompare(a.date)).slice(0, limit)
+        .map(({ date, doctor, specialty, guid, documentRef }) => ({
+          date, doctor, specialty, ...(guid && references.get(documentRef) === 1 ? { documentRef } : {}),
+        })),
+    };
+  }
+
+  async visitSummaryDocument(documentRef: string) {
+    const rows = await this.#ownVisitSummaries();
+    const matches = rows.filter(row => row.documentRef === documentRef);
+    const guid = matches[0]?.guid;
+    if (matches.length !== 1 || !guid) throw new UpstreamError("DOCUMENT_NOT_IN_OWN_VISIT_SUMMARIES");
+    const url = new URL("/umbraco/api/OnlineCommunicationApi/ReferenceFile", PORTAL_ORIGIN);
+    url.searchParams.set("guid", guid);
+    return this.#downloadClinicalDocument(url, "Visit summary");
+  }
+
   async doctorDocument(documentRef: string) {
     const member = await this.ownMemberId();
     const box = object(await this.doctorCorrespondence());
@@ -96,6 +146,10 @@ export class MeuhedetClient {
     const file = matches[0];
     if (matches.length !== 1 || !file.guid) throw new UpstreamError("DOCUMENT_NOT_IN_OWN_REPLIES");
     const url = new URL("/umbraco/api/OnlineCommunicationApi/ReferenceFile?guid=" + file.guid, PORTAL_ORIGIN);
+    return this.#downloadClinicalDocument(url, file.name);
+  }
+
+  async #downloadClinicalDocument(url: URL, name: string) {
     const response = await this.transport.request(url, { redirect: "error" });
     if (!response.ok) { await response.body?.cancel(); throw new UpstreamError("DOCUMENT_UNAVAILABLE", response.status); }
     const mime = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
@@ -106,7 +160,7 @@ export class MeuhedetClient {
     const signature = mime === "application/pdf" ? Buffer.from("%PDF-") :
       Buffer.from(mime === "image/png" ? "89504e470d0a1a0a" : "ffd8ff", "hex");
     if (!bytes.subarray(0, signature.length).equals(signature)) throw new UpstreamError("UNSUPPORTED_DOCUMENT_FORMAT");
-    return { bytes, mime, name: file.name };
+    return { bytes, mime, name };
   }
 
   async #read(path: string, post = false, collection?: string): Promise<unknown> {

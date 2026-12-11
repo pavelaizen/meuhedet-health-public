@@ -1,6 +1,6 @@
 # Meuhedet Health
 
-Connect a compatible chat client such as ChatGPT to your own Meuhedet (מאוחדת) account. You can look up lab results, read a doctor's reply and its attachments, or find an earlier appointment and review the exact change before confirming it. The project includes a Model Context Protocol (MCP) server, a CLI, and a TypeScript client. It is independently maintained and uses the same services as the Meuhedet portal. Portal changes can affect availability.
+Connect a compatible chat client such as ChatGPT to your own Meuhedet (מאוחדת) account. Look up lab results, find your latest appointment with a specialist, open visit summaries, or review an appointment change before confirming it. The project includes a Model Context Protocol (MCP) server, a CLI, and a TypeScript client. It is independently maintained and uses the same services as the Meuhedet portal. Portal changes can affect availability.
 
 ## What you can do
 
@@ -8,9 +8,11 @@ Connect a compatible chat client such as ChatGPT to your own Meuhedet (מאוח�
 | --- | --- |
 | Find a doctor or laboratory | Search the public directory by doctor name, specialty, laboratory or service. An optional exact-city filter narrows results. Directory search works before sign-in. |
 | Check appointments and openings | Read upcoming appointments. Use a provider from the directory or an existing booking to see available dates for a month or exact slots for a day. Doctor availability can include clinic, video and phone visits. Laboratory slots are in person. Times use the Israel time zone (`Asia/Jerusalem`). |
+| Find a past appointment | Search the portal's two-year appointment history by doctor, specialty or inclusive dates. Results show the newest visible entries first, with date, time, provider and clinic where available. For the latest ophthalmology entry, use `specialty: "עיניים"` and `limit: 1`. History entries show what the portal recorded as appointments. |
 | Book, move or cancel | The configured private HTTP connector supports ordinary in-person doctor **and laboratory** visits. Review the provider, clinic and exact time. A move keeps the same doctor and clinic or the same laboratory and submits a single update. |
 | Read lab results | View the dashboard summary, list tests within a date range, then open a result using the identifiers and date from that list. Results can include numerical values, units, reference ranges and qualitative findings where available. |
 | Read prescriptions and referrals | Read prescription history and visit referrals. The local default server also offers the dashboard prescription summary, active and purchased medicines, medicine approvals and visit approvals. The private HTTP and read-only catalogs return referral summaries and up to 30 prescription rows. |
+| Open a visit summary (סיכום ביקור) | Find summaries in the signed-in member's Medical File by doctor or date range. Open a listed summary using its document reference and read one page at a time as text or an image. Availability depends on what the portal publishes for that visit. |
 | Read a doctor's reply and attachments | View the signed-in member's open and closed online requests, text, replies and status. Open a reply attachment by its document reference. PDFs can be read one page at a time as text or rendered images. Scans, JPEGs and PNGs can be viewed as images. PDF processing runs locally with Poppler, included in the deployment image. |
 | Prepare a message for the family doctor | Check whether the doctor is accepting online requests and optionally prepare a draft of up to **200 characters**, including spaces. Use letters, digits and spaces. When available, open the official form, choose the recipient and submit the draft there. If Meuhedet blocks the request, the tool returns the portal's reason. |
 
@@ -48,7 +50,7 @@ Configure your MCP host to launch the following command, replacing the path with
 
 | Arguments after `node dist/cli.js` | Available features |
 | --- | --- |
-| `mcp --read-only` | Public directory, availability, appointments, labs, prescription history, referrals, doctor correspondence, documents and family-doctor drafts. Sign in through the CLI. |
+| `mcp --read-only` | Public directory, availability, upcoming and past appointments, visit summaries, labs, prescription history, referrals, doctor correspondence, documents and family-doctor drafts. Sign in through the CLI. |
 | `mcp --reschedule-preview` | Read-only catalog plus a check of a proposed move. |
 | `mcp --reschedule` | Read-only catalog plus the ability to move an existing visit in a host that supports approval forms. |
 | `mcp --reschedule-http` | Private HTTP over a Unix socket for a tunnel. Uses the read-only catalog with move previews. Booking, moving, cancellation, sign-in renewal and cards are separately configurable. |
@@ -58,7 +60,7 @@ For private HTTP, enable the required operations individually with `MEUHEDET_HTT
 
 ### Sign-in and account scope
 
-The server uses one local Meuhedet session. In a compatible MCP Apps host, `meuhedet_sign_in` opens a private card where the user requests and enters the SMS code. Private HTTP renewal requires a saved sign-in profile and `MEUHEDET_HTTP_SIGN_IN=1`. Other options include interactive terminal login, the local browser form and importing your own serialized session. The optional keepalive (`MEUHEDET_SESSION_KEEPALIVE=1` in read-only or private HTTP modes) can keep an active session in use. Meuhedet may still require a fresh sign-in.
+The server uses one local Meuhedet session. In a compatible MCP Apps host, `meuhedet_sign_in` opens a private card where the user requests and enters the SMS code. Set `MEUHEDET_HTTP_SIGN_IN=1` for a private HTTP sign-in card. In a dedicated single-user deployment, `MEUHEDET_HTTP_SIGN_IN_ALLOW_ENROLLMENT=1` also lets the user create the first profile from that card. After reauthentication, a compatible host can continue the pending request from the card. Other options include interactive terminal login, the local browser form and importing your own serialized session. The optional keepalive (`MEUHEDET_SESSION_KEEPALIVE=1` in read-only or private HTTP modes) can keep an active session in use. Meuhedet may still require a fresh sign-in.
 
 Account reads cover the signed-in member. Family-profile switching is outside the current catalog. Read-only clinical tools return selected fields, so an empty or partial response can require checking the official portal. Keep session files, SMS codes and medical records private. See [authentication and storage](docs/AUTH.md).
 
@@ -69,10 +71,11 @@ All names below use the `meuhedet_` prefix. The host's `tools/list` response sho
 | Area | Tool names after the prefix |
 | --- | --- |
 | Session and sign-in | `session_status` checks for a saved local session. `sign_in` opens the sign-in card. |
-| Directory and schedule | `search_doctors`, `search_laboratories`, `appointment_availability`, `future_appointments` |
+| Directory and schedule | `search_doctors`, `search_laboratories`, `appointment_availability`, `future_appointments`, `past_appointments` |
 | Appointments | `prepare_appointment`, `execute_appointment`, `prepare_reschedule`, `execute_reschedule`, `prepare_cancellation`, `execute_cancellation`, `booking_status` |
 | Lab results | `lab_stickers`, `lab_results`, `lab_result` |
 | Prescriptions, medicines and approvals | `prescriptions`, `prescription_history`, `active_medicines`, `purchased_medicines`, `medicine_approvals`, `visit_approvals`, `visit_referrals` |
+| Visit summaries (סיכומי ביקור) | `visit_summaries`, `read_visit_summary` |
 | Doctor correspondence | `doctor_correspondence`, `read_doctor_document`, `prepare_family_doctor_request` |
 | Card controls | `sign_in_action`, `confirm_appointment_card`, `confirm_reschedule_card`, `confirm_cancellation_card` are app-only tools used by their respective cards. |
 

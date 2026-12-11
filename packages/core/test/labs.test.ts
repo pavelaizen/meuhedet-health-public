@@ -10,6 +10,27 @@ async function session() {
   return { provider: "meuhedet" as const, version: 1 as const, cookies: await jar.serialize(), authenticatedAt: new Date().toISOString() };
 }
 
+it("reads the portal's past appointment list only in the signed-in member's context", async () => {
+  const login = { Id: "owner", IdType: 1 };
+  let selected = { ...login, Id: "other" };
+  let history: unknown = [{ Visible: true, VisitDate: "2026-05-01T00:00:00" }];
+  const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(input.toString());
+    if (url.pathname === "/api/Personal/User") return Response.json({ LoginUser: login, CurrentUser: selected });
+    expect(url.pathname).toBe("/umbraco/api/AppointmentApi/PastAppointmentsOnly");
+    expect(init?.method).toBe("POST");
+    expect(init?.body).toBe('{"FromDate":"2025-06-01T00:00:00.000Z"}');
+    return Response.json(history);
+  });
+  const client = new MeuhedetClient({ session: await session(), fetch });
+  await expect(client.pastAppointments("2025-06-01")).rejects.toMatchObject({ code: "ACCOUNT_CONTEXT_MISMATCH" });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  selected = login;
+  expect(await client.pastAppointments("2025-06-01")).toEqual(history);
+  history = { Items: [] };
+  await expect(client.pastAppointments("2025-06-01")).rejects.toMatchObject({ code: "UNEXPECTED_RESPONSE_SHAPE" });
+});
+
 it("reads only files still attached to the signed-in patient's own visible replies", async () => {
   const member = { id: "owner", idType: 1 };
   const row = { CrmId: 11, CustomerId: member.id, CustomerIdType: 1, LoginCustomerId: member.id, LoginCustomerIdType: 1,
@@ -158,4 +179,53 @@ describe("first-party lab page contracts (synthetic responses)", () => {
     current = { ...owner, IdType: 2 };
     await expect(client.ownMemberId()).rejects.toMatchObject({ code: "ACCOUNT_CONTEXT_MISMATCH" });
   });
+});
+
+it("filters visit summaries and resolves a fresh download GUID only for the signed-in member", async () => {
+  const identity = { Id: "test-member", IdType: 1 };
+  const visit = { date: "2026-09-02T22:00:00Z", time: "2026-09-03T18:00:00", doctorName: "Dr. Test",
+    doctorSpec: "Example specialty", description: "Example visit", guid: "ephemeral+/=" };
+  const priorVisit = { ...visit, date: "2026-08-25", doctorName: "Dr. Other" };
+  let rows = [priorVisit, visit];
+  let delegated = false;
+  let listReads = 0;
+  let downloads = 0;
+  const client = new MeuhedetClient({ session: await session(), fetch: async (input, init) => {
+    const url = new URL(input.toString());
+    expect(init?.method).toBe("GET");
+    if (url.pathname === "/api/Personal/User")
+      return Response.json({ LoginUser: identity, CurrentUser: delegated ? { Id: "another", IdType: 1 } : identity });
+    if (url.pathname === "/api/visits/products/summaries") {
+      expect(new Headers(init?.headers).get("x-node-id")).toBe("41811");
+      listReads++;
+      return Response.json({ summaries: rows });
+    }
+    expect(url.pathname).toBe("/umbraco/api/OnlineCommunicationApi/ReferenceFile");
+    expect(url.searchParams.get("guid")).toBe("rotated+/=");
+    downloads++;
+    return new Response("%PDF-1.7", { headers: { "content-type": "application/pdf" } });
+  } });
+  const list = await client.visitSummaries({ fromDate: "2026-09-03", toDate: "2026-09-03", doctor: "test" });
+  const ref = list.summaries[0]?.documentRef ?? "";
+  expect(list).toEqual({ total: 1, summaries: [{
+    date: "2026-09-03", doctor: "Dr. Test", specialty: "Example specialty", documentRef: expect.stringMatching(/^[0-9a-f]{64}$/),
+  }] });
+  expect(JSON.stringify(list)).not.toMatch(/ephemeral|test-member/);
+
+  rows = [priorVisit, { ...visit, guid: "rotated+/=" }];
+  expect(await client.visitSummaryDocument(ref)).toMatchObject({ mime: "application/pdf", name: "Visit summary" });
+  expect(downloads).toBe(1);
+
+  rows = [visit, { ...visit, guid: "duplicate" }];
+  expect((await client.visitSummaries()).summaries.every(summary => !summary.documentRef)).toBe(true);
+  await expect(client.visitSummaryDocument(ref)).rejects.toMatchObject({ code: "DOCUMENT_NOT_IN_OWN_VISIT_SUMMARIES" });
+  rows = [];
+  expect(await client.visitSummaries()).toEqual({ total: 0, summaries: [] });
+  await expect(client.visitSummaryDocument(ref)).rejects.toMatchObject({ code: "DOCUMENT_NOT_IN_OWN_VISIT_SUMMARIES" });
+
+  delegated = true;
+  const readsBeforeMismatch = listReads;
+  await expect(client.visitSummaryDocument(ref)).rejects.toMatchObject({ code: "ACCOUNT_CONTEXT_MISMATCH" });
+  expect(listReads).toBe(readsBeforeMismatch);
+  expect(downloads).toBe(1);
 });

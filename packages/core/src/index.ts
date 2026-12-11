@@ -7,3 +7,4 @@ export { MeuhedetClient, connect, readApi, type AccountMemberId } from "./client
 export * from "./directory";
 export * from "./appointments";
 export { replyDocuments } from "./doctor-documents";
+export type { VisitSummaryQuery } from "./visit-summaries";

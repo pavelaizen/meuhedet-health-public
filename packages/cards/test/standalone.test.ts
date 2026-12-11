@@ -40,13 +40,59 @@ it.each([["appointment", "booked"], ["reschedule", "rescheduled"], ["cancellatio
 
 it("completes the SMS view using only its sign-in adapter", async () => {
   const act = vi.fn(async () => ({ state: "complete" as const }));
+  const resume = vi.fn(async () => {});
   const adapter: ConnectSignInCard = render => ({
-    async start() { render({ state: "otp", flowId: "example" }); }, act,
+    async start() { render({ state: "otp", flowId: "example" }); }, act, resume,
   });
   const view = mount(renderSignInCard("const connectSignInCard = adapter;"), adapter);
   expect(view.element("title").textContent).toBe("Check your phone");
+  expect(view.element("resume").hidden).toBe(true);
+  await view.perform("resume:click");
+  expect(resume).not.toHaveBeenCalled();
   expect(act).not.toHaveBeenCalled();
   await view.perform("form:submit");
   expect(act).toHaveBeenCalledExactlyOnceWith({ flowId: "example", action: "otp", code: "123456" });
   expect(view.element("title").textContent).toBe("Your account is connected");
+  expect(view.element("resume").hidden).toBe(false);
+  await view.perform("resume:click");
+  await view.perform("resume:click");
+  expect(resume).toHaveBeenCalledTimes(1);
+});
+
+it.each(["credentials", "saved"] as const)("continues after verified SMS when sign-in starts with %s", async action => {
+  const act = vi.fn(async (input: { action: string }) => ({
+    state: input.action === "otp" ? "complete" as const : "otp" as const,
+  }));
+  const resume = vi.fn(async () => {});
+  const adapter: ConnectSignInCard = render => ({
+    async start() {
+      render({ state: "credentials", flowId: "example", hasSavedDetails: action === "saved", resumeRequest: true });
+    },
+    act,
+    resume,
+  });
+  const view = mount(renderSignInCard("const connectSignInCard = adapter;"), adapter);
+  await view.perform("form:submit");
+  expect(act.mock.calls[0]?.[0].action).toBe(action);
+  expect(resume).not.toHaveBeenCalled();
+  expect(view.element("submit").textContent).toBe("Connect and continue");
+  await view.perform("form:submit");
+  expect(act.mock.calls[1]?.[0].action).toBe("otp");
+  expect(resume).toHaveBeenCalledTimes(1);
+  await view.perform("resume:click");
+  expect(resume).toHaveBeenCalledTimes(1);
+});
+
+it("offers a retry if the chat declines to continue after successful sign-in", async () => {
+  const resume = vi.fn(async () => {}).mockRejectedValueOnce(new Error("unavailable"));
+  const adapter: ConnectSignInCard = render => ({
+    async start() { render({ state: "otp", flowId: "example", resumeRequest: true }); },
+    async act() { return { state: "complete" }; },
+    resume,
+  });
+  const view = mount(renderSignInCard("const connectSignInCard = adapter;"), adapter);
+  await view.perform("form:submit");
+  expect(view.element("resume")).toMatchObject({ hidden: false, disabled: false });
+  await view.perform("resume:click");
+  expect(resume).toHaveBeenCalledTimes(2);
 });
