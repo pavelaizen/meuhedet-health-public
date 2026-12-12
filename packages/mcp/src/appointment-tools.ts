@@ -2,7 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { acceptedContent, inputRequired, inputResponse, type McpServer, type ServerContext, type CallToolResult } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import { MeuhedetAppointmentClient, MeuhedetDirectory, MeuhedetError, UpstreamError, ReauthenticationRequired, scheduledProviderIdPattern,
-  type MeuhedetSession, type AppointmentChoice, type PreparedAppointment } from "@meuhedet/core";
+  type MeuhedetSession, type PatientBinding, type AppointmentChoice, type PreparedAppointment } from "@meuhedet/core";
+import { profileInput, type PatientTarget } from "./patient-context";
 import type { SessionStore } from "@meuhedet/cli/store";
 import { FileBookingJournal, type BookingJournal } from "./booking-journal";
 import { registerBookingTools, registerCancellationTools, registerRescheduleTools,
@@ -23,11 +24,11 @@ export interface AppointmentToolsOptions {
   store: SessionStore<MeuhedetSession>;
   serialize<T>(work: () => Promise<T>): Promise<T>;
   directory?: Pick<MeuhedetDirectory, "searchDoctors"> & Partial<Pick<MeuhedetDirectory, "searchLaboratories">>;
-  appointments?: (session: MeuhedetSession) => Pick<MeuhedetAppointmentClient, "availability" | "prepare" | "submit" | "exportSession">;
-  bookings?: (session: MeuhedetSession) => Pick<MeuhedetAppointmentClient, "prepareBooking" | "submitBooking" | "exportSession"> &
+  appointments?: (session: MeuhedetSession, patient?: PatientBinding) => Pick<MeuhedetAppointmentClient, "availability" | "prepare" | "submit" | "exportSession">;
+  bookings?: (session: MeuhedetSession, patient?: PatientBinding) => Pick<MeuhedetAppointmentClient, "prepareBooking" | "submitBooking" | "exportSession"> &
     Partial<Pick<MeuhedetAppointmentClient, "prepareReplacement" | "submitReplacement">>;
-  rescheduling?: (session: MeuhedetSession) => Pick<MeuhedetAppointmentClient, "prepareReschedule" | "submitReschedule" | "exportSession">;
-  cancellations?: (session: MeuhedetSession) => Pick<MeuhedetAppointmentClient, "prepareCancellation" | "submitCancellation" | "exportSession">;
+  rescheduling?: (session: MeuhedetSession, patient?: PatientBinding) => Pick<MeuhedetAppointmentClient, "prepareReschedule" | "submitReschedule" | "exportSession">;
+  cancellations?: (session: MeuhedetSession, patient?: PatientBinding) => Pick<MeuhedetAppointmentClient, "prepareCancellation" | "submitCancellation" | "exportSession">;
   bookingJournal?: BookingJournal;
   readOnly?: boolean;
   expireSession?: () => Promise<void>;
@@ -42,6 +43,9 @@ export interface AppointmentToolsOptions {
   rescheduleProposals: RescheduleProposals;
   cancellationProposals: CancellationProposals;
   bookingProposals: BookingProposals;
+  familyProfiles?: boolean;
+  recordRef(target: PatientTarget, kind: "appointment", values: string[]): string;
+  openPatient(session: MeuhedetSession, ctx: ServerContext, profileRef?: string): Promise<{ session: MeuhedetSession; target?: PatientTarget }>;
   approvalScope(ctx: ServerContext): string | undefined;
   now?: () => number;
   mintApproval(proposalId: string, nonce: string, ctx: ServerContext): Promise<string>;
@@ -50,7 +54,7 @@ export interface AppointmentToolsOptions {
 export function registerAppointmentTools(server: McpServer, options: AppointmentToolsOptions) {
   const directory = new MeuhedetDirectory();
   const allowBooking = !options.readOnly && (options.allowBooking ?? process.env.MEUHEDET_ENABLE_BOOKING === "1");
-  const appointments = options.appointments ?? (session => new MeuhedetAppointmentClient({ session, allowBooking }));
+  const appointments = options.appointments ?? ((session, patient) => new MeuhedetAppointmentClient({ session, patient, allowBooking }));
   const journal = options.bookingJournal ?? new FileBookingJournal();
   const now = options.now ?? Date.now;
   const proposals = new Map<string, Proposal>();
@@ -66,10 +70,11 @@ export function registerAppointmentTools(server: McpServer, options: Appointment
       return failure(error instanceof MeuhedetError ? error.code : "APPOINTMENT_OPERATION_FAILED");
     }
   }
-  async function connected() {
+  async function connected(ctx?: ServerContext, profileRef?: string) {
     const session = await options.store.load();
     if (!session) throw new ReauthenticationRequired();
-    return { session, client: appointments(session) };
+    const scoped = ctx ? await options.openPatient(session, ctx, profileRef) : { session };
+    return { ...scoped, client: appointments(scoped.session, scoped.target?.binding) };
   }
   function getProposal(proposalId: string): Proposal {
     const proposal = proposals.get(proposalId);
@@ -99,14 +104,14 @@ export function registerAppointmentTools(server: McpServer, options: Appointment
   server.registerTool("meuhedet_appointment_availability", {
     description: "Read monthly dates or daily time slots using the providerId from doctor or laboratory search or future appointments (2_ doctor, 6_ laboratory). Appointment types: 0 clinic, 1 video, 2 phone. Laboratories use type 0. Requires fresh account authentication; availability is not a reservation." +
       (options.allowNewAppointments || options.allowBooking ? " When choosing a slot to book, always use type 0 and report when no in-person slot is available." : ""),
-    inputSchema: z.object({ providerId: z.string().regex(scheduledProviderIdPattern), date, appointmentType: z.union([z.literal(0), z.literal(1), z.literal(2)]).default(0), scope: z.enum(["month", "day"]) }).strict(),
+    inputSchema: z.object({ profileRef: profileInput, providerId: z.string().regex(scheduledProviderIdPattern), date, appointmentType: z.union([z.literal(0), z.literal(1), z.literal(2)]).default(0), scope: z.enum(["month", "day"]) }).strict(),
     annotations: readonly,
-  }, input => safe(() => options.serialize(async () => {
+  }, (input, ctx) => safe(() => options.serialize(async () => {
     try {
-      const { client } = await connected();
+      const { client, target } = await connected(ctx, input.profileRef);
       const result = await client.availability(input.providerId, input.date, input.appointmentType, input.scope);
       await options.store.save(await client.exportSession());
-      return output(result);
+      return output(target ? { ...result, patient: target.profile } : result);
     } catch (error) {
       if (error instanceof ReauthenticationRequired) await options.expireSession?.();
       throw error;

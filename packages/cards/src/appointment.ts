@@ -21,6 +21,7 @@ export function renderAppointmentCard(action: AppointmentAction, hostScript: str
 </style>
 <section id="card" lang="ru" aria-labelledby="title" hidden>
   <h2 id="title">${labels.ru.title}</h2>
+  <p id="patient" dir="auto" hidden></p>
   <p id="provider" dir="auto"></p>
   <p id="specialization" dir="auto" hidden></p>
   <p id="clinic" dir="auto"></p>
@@ -75,6 +76,8 @@ export function renderAppointmentCard(action: AppointmentAction, hostScript: str
       document.getElementById("target-label").textContent = text.confirmed;
     } else if (state === "old_appointment_observed") {
       statusText.textContent = text.stillBooked;
+    } else if (state === "patient_changed") {
+      statusText.textContent = text.patientChanged;
     } else statusText.textContent = state === "expired" ? text.expired : text.uncertain;
   }
 
@@ -92,7 +95,10 @@ export function renderAppointmentCard(action: AppointmentAction, hostScript: str
     labels = replacement ? replacementLabels[language] : labelsByLanguage[language];
     text = copy[language];
     document.getElementById("title").textContent = labels.title;
-    confirmButton.textContent = labels.button;
+    const patient = document.getElementById("patient");
+    patient.hidden = !details.patientName;
+    patient.textContent = details.patientName ? text.patient + ": " + details.patientName : "";
+    confirmButton.textContent = details.patientName ? labels.button + " · " + details.patientName : labels.button;
     chatButton.textContent = labels.calendar;
     fileButton.textContent = text.download;
     copyText.setAttribute?.("aria-label", text.copy);
@@ -194,6 +200,8 @@ export function renderAppointmentCard(action: AppointmentAction, hostScript: str
         return;
       }
       if (data?.state === outcome || data?.state === "old_appointment_observed") state = data.state;
+      else if (["PATIENT_CONTEXT_CHANGED", "PATIENT_PROFILE_UNAVAILABLE", "ACCOUNT_CONTEXT_MISMATCH"].includes(data?.error?.code))
+        state = "patient_changed";
       else if (["RESCHEDULE_PROPOSAL_EXPIRED", "CANCELLATION_PROPOSAL_EXPIRED", "BOOKING_PROPOSAL_EXPIRED"].includes(data?.error?.code))
         state = "expired";
     } catch {

@@ -61,11 +61,12 @@ function enable(result) {
   if (!result || requested) return;
   text = copy[selectCardLanguage(card, result._meta?.language, 'ru')];
   document.getElementById('title').textContent = text.title;
-  button.textContent = text.issue;
+  const patientName = result._meta?.patientName;
+  button.textContent = patientName ? text.issue + ' · ' + patientName : text.issue;
   codeField.setAttribute?.('aria-label', text.code);
   token = result._meta?.token;
   button.disabled = !token;
-  status.textContent = token ? text.ready : text.signIn;
+  status.textContent = token ? (patientName ?? text.ready) : text.signIn;
 }
 button.addEventListener('click', async event => {
   if (!event.isTrusted || !token || requested) return;

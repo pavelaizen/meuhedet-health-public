@@ -29,7 +29,7 @@ it("issues once from the private card in the same chat and keeps the code out of
   try {
     const tools = (await client.listTools()).tools;
     expect(tools.find(t => t.name === "meuhedet_cardless_visit_action")?._meta).toEqual({ ui: { visibility: ["app"] } });
-    const uri = "ui://meuhedet/cardless-visit-v1.html";
+    const uri = "ui://meuhedet/cardless-visit-v2.html";
     expect(tools.find(t => t.name === "meuhedet_cardless_visit")?._meta?.ui).toEqual({ resourceUri: uri });
     const [resource] = (await client.readResource({ uri })).contents;
     const html = "text" in resource ? resource.text : "";

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { AccountMemberId } from "./client";
+import type { AccountMemberId } from "./patient-session";
 import { object } from "./directory";
 
 export interface VisitSummaryQuery {

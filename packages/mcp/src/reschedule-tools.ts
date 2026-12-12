@@ -4,10 +4,11 @@ import { acceptedContent, inputRequired, inputResponse, type CallToolResult, typ
 import * as z from "zod/v4";
 import { MeuhedetAppointmentClient, MeuhedetError, ReauthenticationRequired, UpstreamError, scheduledProviderIdPattern,
   type AppointmentChoice, type BookingOutcome, type BookingResult, type CancellationChoice, type CancellationOutcome, type MeuhedetSession,
-  type PreparedBooking, type PreparedCancellation, type PreparedReplacement, type PreparedReschedule, type ReplacementChoice, type RescheduleChoice, type RescheduleOutcome } from "@meuhedet/core";
+  type PatientBinding, type PreparedBooking, type PreparedCancellation, type PreparedReplacement, type PreparedReschedule, type ReplacementChoice, type RescheduleChoice, type RescheduleOutcome } from "@meuhedet/core";
 import type { AppointmentToolsOptions } from "./appointment-tools";
 import type { BookingJournal, BookingState } from "./booking-journal";
 import { appointmentCard } from "./appointment-card";
+import { patientReference, profileInput, type PatientTarget } from "./patient-context";
 import { calendarOffer, type CalendarReview } from "./appointment-calendar";
 
 const approvalSchema = z.object({ approve: z.boolean() }).strict();
@@ -24,6 +25,7 @@ interface Proposal<Prepared> {
   language?: "en" | "ru" | "he";
   replacement?: PreparedReplacement;
   retryClaimKey?: string;
+  target?: PatientTarget;
 }
 export type RescheduleProposals = Map<string, Proposal<PreparedReschedule>>;
 export type CancellationProposals = Map<string, Proposal<PreparedCancellation>>;
@@ -40,11 +42,11 @@ interface Change<Choice, Prepared extends PreparedChange<Choice>> {
   name: "reschedule" | "cancellation" | "appointment";
   enableExecution: boolean;
   proposals: Map<string, Proposal<Prepared>>;
-  schema: z.ZodType<Choice & { language?: "en" | "ru" | "he"; retryConflict?: true }>;
+  schema: z.ZodType<Choice & { language?: "en" | "ru" | "he"; retryConflict?: true; profileRef?: string; appointmentRef?: string }>;
   prepareDescription: string;
   executeDescription: string;
   approvalLabel: string;
-  connect(session: MeuhedetSession): ChangeClient<Choice, Prepared>;
+  connect(session: MeuhedetSession, patient?: PatientBinding): ChangeClient<Choice, Prepared>;
   message(prepared: Prepared): string;
 }
 const output = (value: Record<string, unknown>): CallToolResult => ({
@@ -82,7 +84,8 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
     ? appointmentCard(name) : undefined;
   if (card) {
     const mimeType = "text/html;profile=mcp-app";
-    for (const [label, uri] of [["card", card.uri], ["v2-card", card.v2Uri], ["previous-card", card.previousUri]]) {
+    for (const [index, uri] of [card.uri, ...card.previousUris].entries()) {
+      const label = index === 0 ? "card" : "previous-card-" + index;
       server.registerResource("meuhedet-" + name + "-" + label, uri, { mimeType }, async () => ({
         contents: [{ uri, mimeType, text: card.markup, _meta: cardResourceMetadata(cardInstruction) }],
       }));
@@ -100,10 +103,11 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
       return { ...output({ error: { code: error instanceof MeuhedetError ? error.code : upper + "_FAILED" } }), isError: true };
     }
   }
-  async function connected() {
+  async function connected(ctx: ServerContext, profileRef?: string) {
     const session = await options.store.load();
     if (!session) throw new ReauthenticationRequired();
-    return { session, client: change.connect(session) };
+    const scoped = await options.openPatient(session, ctx, profileRef);
+    return { ...scoped, client: change.connect(scoped.session, scoped.target?.binding) };
   }
   function active(proposalId: string, ctx: ServerContext) {
     const proposal = proposals.get(proposalId);
@@ -123,16 +127,22 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     ...(card ? { _meta: cardToolMetadata(card.uri) } : {}),
   }, (input, ctx) => safe(() => options.serialize(async () => {
-    const { language, retryConflict, ...choice } = input;
+    const { language, retryConflict, profileRef, appointmentRef, ...choice } = input;
+    if (options.familyProfiles && enableExecution && !profileRef)
+      throw new UpstreamError("PATIENT_PROFILE_REQUIRED");
     const scope = options.approvalScope(ctx);
     if (enableExecution && !scope) throw new UpstreamError(upper + "_APPROVAL_SCOPE_UNAVAILABLE");
     for (const [id, proposal] of proposals) if (now() >= proposal.expiresAt) proposals.delete(id);
     if (proposals.size >= 50) throw new UpstreamError("TOO_MANY_" + upper + "_PROPOSALS");
-    const { session, client } = await connected();
+    const { session, client, target } = await connected(ctx, profileRef);
+    if (target && enableExecution && name !== "appointment" && "currentTime" in choice &&
+        typeof choice.currentTime === "string" && "providerId" in choice && typeof choice.providerId === "string" &&
+        appointmentRef !== options.recordRef(target, "appointment", [choice.providerId, choice.currentTime]))
+      throw new UpstreamError("PATIENT_APPOINTMENT_REFERENCE_REQUIRED");
     const prepared = await client.prepare(choice as Choice);
     await options.store.save(await client.exportSession());
     if (!enableExecution)
-      return output({ review: prepared.review, executionEnabled: false, appointmentChanged: false });
+      return output({ review: prepared.review, executionEnabled: false, appointmentChanged: false, ...(target ? { patient: target.profile } : {}) });
     const state = await journal.status(prepared.claimKey);
     let retryClaimKey: string | undefined;
     if (state === "existing_appointment" && name === "appointment") {
@@ -150,12 +160,12 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
     const proposalId = randomUUID();
     const expiresAt = now() + 300_000;
     const cardToken = card && !supportsForm(server) ? randomBytes(32).toString("base64url") : undefined;
-    proposals.set(proposalId, { prepared, authenticatedAt: session.authenticatedAt, expiresAt, scope: scope!, cardToken, language, retryClaimKey });
-    const details = { proposalId, review: prepared.review, expiresAt: new Date(expiresAt).toISOString() };
+    proposals.set(proposalId, { prepared, authenticatedAt: session.authenticatedAt, expiresAt, scope: scope!, cardToken, language, retryClaimKey, target });
+    const details = { proposalId, review: prepared.review, ...(target ? { patientName: target.profile.name } : {}), expiresAt: new Date(expiresAt).toISOString() };
     if (card && cardToken) return {
-      ...output({ confirmationMode: "card", appointmentChanged: false, instruction: cardInstruction }),
+      ...output({ confirmationMode: "card", appointmentChanged: false, instruction: cardInstruction, ...(target ? { patient: target.profile } : {}) }),
       _meta: { appointmentCard: { ...details, language, ...(retryClaimKey ? { retryConflict: true } : {}),
-        calendar: calendarOffer(prepared.review, proposalId, now(), language) }, [card.tokenKey]: cardToken },
+        calendar: calendarOffer(prepared.review, proposalId, now(), language, target?.profile.name) }, [card.tokenKey]: cardToken },
     };
     return output({ ...details, appointmentChanged: false });
   })));
@@ -177,13 +187,15 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
       await options.store.save(await client.exportSession());
       await journal.settle(fresh.claimKey, state);
     } catch { state = "outcome_uncertain"; }
-    return output({ state });
+    return output({ state, ...(proposal.target ? { patient: proposal.target.profile } : {}) });
   }
 
   function submitApproved(proposal: Proposal<Prepared>, ctx: ServerContext) {
     return options.serialize(async () => {
       const signal = ctx.mcpReq.signal;
-      const { session, client } = await connected();
+      const { session, client, target } = await connected(ctx, proposal.target?.profile.profileRef);
+      if (proposal.target && (target?.profile.profileRef !== proposal.target.profile.profileRef || target.revision !== proposal.target.revision))
+        throw new UpstreamError("PATIENT_CONTEXT_CHANGED");
       if (session.authenticatedAt !== proposal.authenticatedAt)
         throw new UpstreamError(upper + "_ACCOUNT_CHANGED");
       if (proposal.replacement) return replaceApproved(proposal, client, signal);
@@ -211,17 +223,19 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
           proposals.set(proposalId, { ...proposal, cardToken, expiresAt, replacement: result.replacement });
           return {
             ...output({ state: outcome, replacementAvailable: true, appointmentChanged: false,
-              instruction: "Meuhedet offered to replace the existing appointment. Wait for separate approval in the private card." }),
+              instruction: "Meuhedet offered to replace the existing appointment. Wait for separate approval in the private card.",
+              ...(proposal.target ? { patient: proposal.target.profile } : {}) }),
             _meta: { replacementCard: { proposalId, approvalToken: cardToken, language: proposal.language,
               expiresAt: new Date(expiresAt).toISOString(), review: result.replacement.review,
-              calendar: calendarOffer(result.replacement.review, proposalId, now(), proposal.language) } },
+              ...(proposal.target ? { patientName: proposal.target.profile.name } : {}),
+              calendar: calendarOffer(result.replacement.review, proposalId, now(), proposal.language, proposal.target?.profile.name) } },
           };
         }
       } catch {
         outcome = "outcome_uncertain";
       }
       return output(outcome === "rescheduled" || outcome === "cancelled" || outcome === "booked" ? {
-        state: outcome, review: fresh.review,
+        state: outcome, review: fresh.review, ...(proposal.target ? { patient: proposal.target.profile } : {}),
         instruction: "Offer to add, update or remove this event in the user's preferred calendar. Wait for their choice. Resolve ambiguous matches with the user.",
       } : {
         state: outcome, instruction: "Read the appointment calendar. Do not automatically repeat this attempt.",
@@ -245,7 +259,7 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
       proposal.confirmation = nonce;
       return inputRequired({
         requestState: await options.mintApproval(proposalId, nonce, ctx),
-        inputRequests: { [approvalKey]: inputRequired.elicit({ mode: "form", message: change.message(proposal.prepared),
+        inputRequests: { [approvalKey]: inputRequired.elicit({ mode: "form", message: [proposal.target && "Пациент: " + proposal.target.profile.name, change.message(proposal.prepared)].filter(Boolean).join("\n"),
           requestedSchema: { type: "object", properties: { approve: { type: "boolean", title: change.approvalLabel } }, required: ["approve"] },
         }) },
       });
@@ -275,18 +289,18 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
 
 export function registerRescheduleTools(server: McpServer, options: AppointmentToolsOptions, journal: BookingJournal) {
   const enableExecution = options.allowReschedule === true;
-  const appointments = options.rescheduling ?? (session =>
-    new MeuhedetAppointmentClient({ session, allowReschedule: enableExecution, now: options.now }));
+  const appointments = options.rescheduling ?? ((session, patient) =>
+    new MeuhedetAppointmentClient({ session, patient, allowReschedule: enableExecution, now: options.now }));
   registerChange<RescheduleChoice, PreparedReschedule>(server, options, journal, {
     name: "reschedule",
     enableExecution,
     proposals: options.rescheduleProposals,
-    schema: z.object({ providerId, currentTime: time, newTime: time, language: cardLanguageInput }).strict(),
-    prepareDescription: "Check one existing in-person visit and a different future slot for the same doctor and clinic or the same laboratory. Use the providerId from future appointments (2_ doctor, 6_ laboratory) and exact ISO timestamps in Israel time. Prepares a review without holding or changing either slot.",
+    schema: z.object({ profileRef: profileInput, appointmentRef: patientReference.optional(), providerId, currentTime: time, newTime: time, language: cardLanguageInput }).strict(),
+    prepareDescription: "Check one existing in-person visit and a different future slot for the same doctor and clinic or the same laboratory. Use the providerId and appointmentRef from future appointments for the same patient (2_ doctor, 6_ laboratory) and exact ISO timestamps in Israel time. Prepares a review without holding or changing either slot.",
     executeDescription: "Ask the MCP host for human confirmation of the exact prepared transfer. Only an accepted server-bound approval can send one update. Does not cancel or create an appointment separately.",
     approvalLabel: "Подтверждаю этот перенос",
-    connect: session => {
-      const client = appointments(session);
+    connect: (session, patient) => {
+      const client = appointments(session, patient);
       return { prepare: choice => client.prepareReschedule(choice), submit: (prepared, signal) => client.submitReschedule(prepared, signal),
         exportSession: () => client.exportSession() };
     },
@@ -300,18 +314,18 @@ export function registerRescheduleTools(server: McpServer, options: AppointmentT
   });
 }
 export function registerCancellationTools(server: McpServer, options: AppointmentToolsOptions, journal: BookingJournal) {
-  const appointments = options.cancellations ?? (session =>
-    new MeuhedetAppointmentClient({ session, allowCancellation: true, now: options.now }));
+  const appointments = options.cancellations ?? ((session, patient) =>
+    new MeuhedetAppointmentClient({ session, patient, allowCancellation: true, now: options.now }));
   registerChange<CancellationChoice, PreparedCancellation>(server, options, journal, {
     name: "cancellation",
     enableExecution: true,
     proposals: options.cancellationProposals,
-    schema: z.object({ providerId, currentTime: time, language: cardLanguageInput }).strict(),
-    prepareDescription: "Check whether one existing in-person doctor or laboratory visit supports cancellation. Use the providerId and exact Israel timestamp from future appointments. No appointment is changed by this check.",
+    schema: z.object({ profileRef: profileInput, appointmentRef: patientReference.optional(), providerId, currentTime: time, language: cardLanguageInput }).strict(),
+    prepareDescription: "Check whether one existing in-person doctor or laboratory visit supports cancellation. Use the providerId, appointmentRef and exact Israel timestamp from future appointments for the same patient. No appointment is changed by this check.",
     executeDescription: "Request human confirmation of the exact prepared cancellation. On approved input only, cancel that single appointment and verify the calendar. A new appointment will not be created.",
     approvalLabel: "Подтверждаю отмену",
-    connect: session => {
-      const client = appointments(session);
+    connect: (session, patient) => {
+      const client = appointments(session, patient);
       return { prepare: choice => client.prepareCancellation(choice), submit: (prepared, signal) => client.submitCancellation(prepared, signal),
         exportSession: () => client.exportSession() };
     },
@@ -322,21 +336,21 @@ export function registerCancellationTools(server: McpServer, options: Appointmen
 }
 
 export function registerBookingTools(server: McpServer, options: AppointmentToolsOptions, journal: BookingJournal) {
-  const appointments = options.bookings ?? (session =>
-    new MeuhedetAppointmentClient({ session, allowBooking: true, allowReschedule: options.allowReschedule === true, now: options.now }));
+  const appointments = options.bookings ?? ((session, patient) =>
+    new MeuhedetAppointmentClient({ session, patient, allowBooking: true, allowReschedule: options.allowReschedule === true, now: options.now }));
   registerChange<AppointmentChoice, PreparedBooking>(server, options, journal, {
     name: "appointment",
     enableExecution: true,
     proposals: options.bookingProposals,
-    schema: z.object({ providerId, date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), fromTime: time, toTime: time,
+    schema: z.object({ profileRef: profileInput, providerId, date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), fromTime: time, toTime: time,
       language: cardLanguageInput, retryConflict: z.literal(true).optional().describe(
         "Prepare one fresh confirmation card only if a prior result says retryAvailable and the user wants to try this exact slot again."),
     }).strict(),
     prepareDescription: "Prepare a new in-person visit with a doctor or laboratory using the exact providerId, Israel date and times obtained from availability. No slot is held or booked.",
     executeDescription: "Open the same-chat confirmation form for the prepared visit and exact slot. Only verified approval can book this appointment. The server checks the calendar after one request.",
     approvalLabel: "Подтверждаю запись на этот приём",
-    connect: session => {
-      const client = appointments(session);
+    connect: (session, patient) => {
+      const client = appointments(session, patient);
       return { prepare: choice => client.prepareBooking(choice), submit: (prepared, signal) => client.submitBooking(prepared, signal),
         ...(options.allowReschedule && typeof client.prepareReplacement === "function" && typeof client.submitReplacement === "function" ? {
           prepareReplacement: client.prepareReplacement.bind(client),

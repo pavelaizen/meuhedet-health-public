@@ -42,14 +42,21 @@ describe("Meuhedet session and reads", () => {
     await expect(transport.exportSession()).rejects.toBeInstanceOf(ReauthenticationRequired);
   });
   it("uses observed lab URL and rejects a 200 HTML login page", async () => {
-    const fetch = vi.fn(async (_input: string | URL | Request, _init?: RequestInit) => new Response("<html>login</html>", { status: 200, headers: { "content-type": "text/html" } }));
+    const owner = { Id: "example-member", IdType: 1 };
+    const fetch = vi.fn(async (input: string | URL | Request, _init?: RequestInit) =>
+      new URL(input.toString()).pathname === "/api/Personal/User"
+        ? Response.json({ LoginUser: owner, CurrentUser: owner })
+        : new Response("<html>login</html>", { status: 200, headers: { "content-type": "text/html" } }));
     const client = new MeuhedetClient({ session: await session(), fetch });
     await expect(client.labStickers()).rejects.toMatchObject({ code: "REAUTHENTICATION_REQUIRED" });
     await expect(client.exportSession()).rejects.toBeInstanceOf(ReauthenticationRequired);
-    expect(fetch.mock.calls[0][0].toString()).toMatch(/^https:\/\/online\.meuhedet\.co\.il\/umbraco\/api\/PersonalDashboardApi\/LabStickers\?uniq_param=\d+$/);
+    expect(fetch.mock.calls[1][0].toString()).toMatch(/^https:\/\/online\.meuhedet\.co\.il\/umbraco\/api\/PersonalDashboardApi\/LabStickers\?uniq_param=\d+$/);
   });
   it("checks the first-party dashboard collection before returning clinical data", async () => {
-    const client = new MeuhedetClient({ session: await session(), fetch: async () =>
+    const owner = { Id: "example-member", IdType: 1 };
+    const identity = () => Response.json({ LoginUser: owner, CurrentUser: owner });
+    const isIdentity = (input: string | URL | Request) => new URL(input.toString()).pathname === "/api/Personal/User";
+    const client = new MeuhedetClient({ session: await session(), fetch: async input => isIdentity(input) ? identity() :
       new Response(JSON.stringify({ Stickers: [{ LabCode: "123", StickerId: "abc", patientId: "private" }] }), {
         headers: { "content-type": "application/json" },
       }) });

@@ -34,7 +34,7 @@ const card = document.getElementById('sign-in');
 const title = document.getElementById('title');
 const intro = document.getElementById('intro');
 let language, text = copy.en;
-let flowId, step, hasSavedDetails = false, resumeAfterSignIn = false;
+let flowId, step, resumeIntent, requireResumeIntent = false, hasSavedDetails = false, resumeAfterSignIn = false;
 const resume = document.getElementById("resume");
 const host = connectSignInCard(render);
 function signInMessage(code) {
@@ -46,14 +46,22 @@ function signInMessage(code) {
   return typeof code === 'string' && /^[A-Z][A-Z0-9_]{2,54}$/.test(code)
     ? text.failed + ' (' + code + ')' : text.failed;
 }
-function render(data) {
+function render(data, newRequest) {
   if (!data) return;
+  if ((data.flowId && data.flowId !== flowId) || (newRequest && !data.flowId)) {
+    flowId = data.flowId;
+    resumeIntent = undefined;
+    requireResumeIntent = false;
+    resumeAfterSignIn = false;
+    resume.disabled = false;
+  }
   language = data.language || language;
   text = copy[selectCardLanguage(card, language, 'en')];
-  flowId = data.flowId || flowId;
   step = data.state;
   resumeAfterSignIn = data.resumeRequest ?? resumeAfterSignIn;
-  resume.hidden = step !== 'complete' || !host.resume;
+  requireResumeIntent = data.requireResumeIntent ?? requireResumeIntent;
+  resumeIntent = data.resumeIntent ?? resumeIntent;
+  resume.hidden = step !== 'complete' || !host.resume || (requireResumeIntent && !resumeIntent);
   resume.textContent = text.resume;
   cancel.textContent = text.cancel;
   hasSavedDetails = !!data.hasSavedDetails;
@@ -82,7 +90,7 @@ function render(data) {
   }
 }
 async function action(name,data={}){if(!flowId)throw Error(text.reopen);return host.act({flowId,action:name,...data})}
-async function recover(error) {
+async function recover(error, submittedFlow) {
   message.textContent = text.checking;
   let recovered;
   try {
@@ -91,6 +99,7 @@ async function recover(error) {
     message.textContent = text.failed + ' ' + text.reopen;
     return;
   }
+  if (flowId !== submittedFlow) return;
   render(recovered);
   const state = recovered?.state;
   const bridgeCode = error.message?.match(/MCP -?[0-9]+/)?.[0];
@@ -108,26 +117,30 @@ form.addEventListener('submit', async event => {
   cancel.disabled = true;
   forget.disabled = true;
   const submittedStep = step;
+  const submittedFlow = flowId;
   message.textContent = step === 'credentials' ? text.requesting : text.connecting;
   try {
-    render(await action(step === 'credentials' && hasSavedDetails ? 'saved' : step, data));
+    const next = await action(step === 'credentials' && hasSavedDetails ? 'saved' : step, data);
+    if (flowId !== submittedFlow) return;
+    render(next);
   } catch (error) {
     // Only query status after an uncertain response. Never replay a code or SMS request.
-    await recover(error);
+    if (flowId !== submittedFlow) return;
+    await recover(error, submittedFlow);
   } finally {
     submit.disabled = false;
     cancel.disabled = false;
     forget.disabled = false;
   }
-  if (submittedStep === 'otp' && resumeAfterSignIn) await continueRequest();
+  if (flowId === submittedFlow && submittedStep === 'otp' && resumeAfterSignIn) await continueRequest();
 });
 cancel.addEventListener('click',async()=>{try{render(await action('cancel'))}catch{fields.replaceChildren();form.hidden=true;message.textContent=text.failed}});
 forget.addEventListener('click',async()=>{forget.disabled=true;try{render(await action('forget'))}catch{message.textContent=text.failed}finally{forget.disabled=false}});
 async function continueRequest() {
-  if (step !== 'complete' || resume.disabled || !host.resume) return;
+  if (step !== 'complete' || resume.disabled || !host.resume || (requireResumeIntent && !resumeIntent)) return;
   resume.disabled = true;
   try {
-    await host.resume(text.followUp);
+    await host.resume(resumeIntent ? text.profileFollowUp + " " + resumeIntent.tool + " " + JSON.stringify(resumeIntent.args) : text.followUp);
     message.textContent = text.continued;
   } catch {
     resume.disabled = false;

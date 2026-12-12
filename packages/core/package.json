@@ -12,6 +12,6 @@
   "dependencies": {
     "cheerio": "1.2.0",
     "entities": "9.0.0",
-    "tough-cookie": "^6.1.0"
+    "tough-cookie": "^6.1.1"
   }
 }

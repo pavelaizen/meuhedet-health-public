@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import type { AccountMemberId } from "./client";
+import type { AccountMemberId } from "./patient-session";
 import { object } from "./directory";
 import { UpstreamError } from "./errors";
 
-export function replyDocuments(row: Record<string, unknown>, member: AccountMemberId) {
+export function replyDocuments(row: Record<string, unknown>, member: AccountMemberId, actor = member) {
   if (row.CustomerId !== member.id || row.CustomerIdType !== member.idType ||
-      row.LoginCustomerId !== member.id || row.LoginCustomerIdType !== member.idType || !row.DoctorResponse) return [];
+      row.LoginCustomerId !== actor.id || row.LoginCustomerIdType !== actor.idType || !row.DoctorResponse) return [];
   const files = object(row.DoctorResponse).Files;
   if (files == null) return [];
   if (!Array.isArray(files)) throw new UpstreamError("UNEXPECTED_RESPONSE_SHAPE");

@@ -57,6 +57,6 @@ function connectAppointmentCard({ render, teardown }) {
   };
 }
 `;
-  return { uri: `ui://meuhedet/${action}-v3.html`, v2Uri: `ui://meuhedet/${action}-v2.html`,
-    previousUri: `ui://meuhedet/${action}-v1.html`, tool, tokenKey, markup: renderAppointmentCard(action, hostScript) };
+  return { uri: `ui://meuhedet/${action}-v4.html`,
+    previousUris: [3, 2, 1].map(version => `ui://meuhedet/${action}-v${version}.html`), tool, tokenKey, markup: renderAppointmentCard(action, hostScript) };
 }

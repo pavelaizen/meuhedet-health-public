@@ -528,3 +528,14 @@ it.each(["no form", "declined", "expired", "forged input"] as const)("never send
     expect(f.operations.submitReschedule).not.toHaveBeenCalled();
   } finally { await f.close(); }
 });
+
+it("identifies the patient in a family calendar export without changing its generic title", () => {
+  const review = preparedBooking.review;
+  const family = calendarOffer(review, "fixture", 0, "en", "Example, Patient;\nATTENDEE:example");
+  const plain = calendarOffer(review, "fixture", 0, "en");
+  const unfolded = family.file!.replace(/\r\n /g, "");
+  expect(unfolded).toContain("SUMMARY:Meuhedet appointment\r\n");
+  expect(unfolded).toContain("DESCRIPTION:Patient: Example\\, Patient\\;\\nATTENDEE:example\r\n");
+  expect(unfolded).not.toContain("\r\nATTENDEE:");
+  expect(plain.file).not.toContain("\r\nDESCRIPTION:");
+});

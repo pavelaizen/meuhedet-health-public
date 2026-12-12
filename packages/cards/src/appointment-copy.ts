@@ -27,6 +27,8 @@ export const appointmentActions = {
 
 export const appointmentCopy = {
   en: {
+    patient: "Patient",
+    patientChanged: "The patient profile changed or is unavailable. Open a new card for the intended patient.",
     retryConflict: "Retry this slot once. If Meuhedet offers a replacement, you will review both visits and confirm separately.",
     current: "Current visit · Israel time", target: "Proposed time · Israel time",
     previous: "Previous visit · Israel time", confirmed: "Confirmed visit · Israel time",
@@ -44,6 +46,8 @@ export const appointmentCopy = {
     unavailable: "Couldn't connect this card to the chat.",
   },
   ru: {
+    patient: "Пациент",
+    patientChanged: "Профиль пациента изменился или недоступен. Откройте новую карточку для нужного пациента.",
     retryConflict: "Это повторная попытка записаться на то же время. Если Meuhedet предложит замену, проверьте оба приёма и подтвердите её отдельно.",
     current: "Текущая запись по Израилю", target: "Новое время по Израилю",
     previous: "Прежняя запись по Израилю", confirmed: "Подтверждённая запись по Израилю",
@@ -61,6 +65,8 @@ export const appointmentCopy = {
     unavailable: "Не удалось подключить карточку к чату.",
   },
   he: {
+    patient: "מטופל/ת",
+    patientChanged: "פרופיל המטופל השתנה או אינו זמין. יש לפתוח כרטיס חדש עבור המטופל הרצוי.",
     retryConflict: "זהו ניסיון חוזר לקבוע תור באותה שעה. אם מאוחדת תציע החלפה, יש לבדוק את שני התורים ולאשר בנפרד.",
     current: "התור הנוכחי · שעון ישראל", target: "המועד המוצע · שעון ישראל",
     previous: "התור הקודם · שעון ישראל", confirmed: "התור שאושר · שעון ישראל",

@@ -154,3 +154,24 @@ it("offers a retry if the chat declines to continue after successful sign-in", a
   await view.perform("resume:click");
   expect(resume).toHaveBeenCalledTimes(2);
 });
+
+it("discards the old patient's continuation when the same widget opens another login", async () => {
+  const resume = vi.fn(async () => {});
+  let deliver: Parameters<ConnectSignInCard>[0];
+  const adapter: ConnectSignInCard = render => ({
+    async start() {
+      deliver = render;
+      render({ state: "otp", flowId: "first", requireResumeIntent: true, resumeRequest: true,
+        resumeIntent: { tool: "meuhedet_future_appointments", args: { profileRef: "first-patient" } },
+      });
+    },
+    async act() { return { state: "complete" }; },
+    resume,
+  });
+  const view = mount(renderSignInCard("const connectSignInCard = adapter;"), adapter);
+  deliver!({ state: "otp", flowId: "second", requireResumeIntent: true, resumeRequest: false });
+  await view.perform("form:submit");
+  expect(view.element("resume").hidden).toBe(true);
+  await view.perform("resume:click");
+  expect(resume).not.toHaveBeenCalled();
+});

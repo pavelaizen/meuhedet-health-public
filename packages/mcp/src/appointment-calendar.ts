@@ -23,10 +23,16 @@ function fold(line: string) {
   return result;
 }
 
-export function calendarOffer(review: CalendarReview, proposalId: string, createdAt: number, language: "en" | "ru" | "he" = "ru") {
+export function calendarOffer(review: CalendarReview, proposalId: string, createdAt: number, language: "en" | "ru" | "he" = "ru", patientName?: string) {
   const booking = "fromTime" in review;
   const moving = "newTime" in review;
+  const patientCheck = patientName ? {
+    en: "Match the patient named in the event before moving or removing it. If the patient is unclear, ask me to identify the event.",
+    ru: "Перед переносом или удалением сверь пациента с событием. Если нужное событие нельзя однозначно определить по пациенту, уточни у меня.",
+    he: "לפני העברה או הסרה, בדוק למי שייך האירוע. אם לא ברור למי הוא שייך, בקש ממני לזהות אותו.",
+  }[language] : "";
   const details = {
+    ...(patientName ? { patient: patientName } : {}),
     title: { en: "Meuhedet appointment", ru: "Приём в Meuhedet", he: "תור במאוחדת" }[language],
     location: review.clinic, timeZone: "Asia/Jerusalem",
     previousStart: "currentTime" in review ? review.currentTime : undefined,
@@ -48,7 +54,7 @@ export function calendarOffer(review: CalendarReview, proposalId: string, create
         "עדכן את השעה והמיקום ואת שם הרופא אם הוא מופיע באירוע. " +
         "אם היומן או האירוע אינם ברורים, שאל אותי לפני ביצוע שינוי. אם האירוע חסר או לא ניתן לעדכון, הצג את הפרטים לעדכון ידני.",
     }[language];
-    return { prompt: request + " " + JSON.stringify(replacement) };
+    return { prompt: [request, patientCheck, JSON.stringify(replacement)].filter(Boolean).join(" ") };
   }
   const action = booking ? "Добавь приём в мой календарь. Сначала проверь, есть ли уже такое событие." :
     moving ? "Перенеси существующее событие в моём календаре с прежнего времени на новое." :
@@ -72,12 +78,15 @@ export function calendarOffer(review: CalendarReview, proposalId: string, create
     booking ? "אם אין לך גישה ליומן, הצע את קובץ ה-ICS." :
       "אם האירוע אינו קיים או שאין אפשרות לשנות אותו, הצג את הפרטים לעדכון ידני.",
   ].join(" ");
-  const prompt = { ru: russian, en: english, he: hebrew }[language];
+  const prompt = [{ ru: russian, en: english, he: hebrew }[language], patientCheck].filter(Boolean).join(" ");
   if (!booking) return { prompt };
 
+  const patientLabel = { en: "Patient", ru: "Пациент", he: "מטופל/ת" }[language];
   const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Meuhedet MCP//Appointments//EN", "BEGIN:VEVENT",
     "UID:" + proposalId + "@meuhedet-mcp.invalid", "DTSTAMP:" + utc(new Date(createdAt).toISOString()),
     "DTSTART:" + utc(review.fromTime), "DTEND:" + utc(review.toTime), "SUMMARY:" + details.title,
-    "LOCATION:" + calendarText(review.clinic), "CLASS:PRIVATE", "END:VEVENT", "END:VCALENDAR"];
+    "LOCATION:" + calendarText(review.clinic),
+    ...(patientName ? ["DESCRIPTION:" + calendarText(patientLabel + ": " + patientName)] : []),
+    "CLASS:PRIVATE", "END:VEVENT", "END:VCALENDAR"];
   return { prompt, file: lines.map(fold).join("\r\n") + "\r\n" };
 }

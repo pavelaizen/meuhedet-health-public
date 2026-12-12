@@ -43,6 +43,8 @@ The mini-PC launcher `deploy/mini/run-larisa-tunnel` serves HTTP MCP on an owner
 
 `MEUHEDET_HTTP_APPOINTMENT_CARDS=1` enables in-chat cards for each enabled operation when the client does not advertise form elicitation. `MEUHEDET_HTTP_RESCHEDULE_CARD=1` enables the card for transfers alone. Each card shows the provider, clinic and applicable slots, then sends confirmation through an app-only tool after a button press. Its one-use token is returned only in widget metadata, expires with the proposal, and is checked in the same organization, user and conversation. Both approval paths use the same calendar revalidation and attempt journal. The host must support MCP Apps and permit the write action.
 
+With [family profiles](MCP.md#family-profiles-on-the-private-tunnel) enabled, prepare each appointment change with the exact patient's `profileRef`. For cancellation and rescheduling, also use the `appointmentRef` issued with that patient's upcoming appointment. A change to the chat's selected profile invalidates previously prepared cards. The connector reconciles the operation against the reviewed patient's Meuhedet appointments.
+
 For card confirmations, the proposal details are sent to the card. The card displays the verified result after the operation and retains its last displayed status in ChatGPT where widget state is supported. The message below the card points to its current status. The calendar remains the source of truth for current appointments.
 
 ## Cancel an existing visit
@@ -53,7 +55,7 @@ After approval, the server rechecks the same visit, then submits one `POST /api/
 
 ## Create a visit from the ChatGPT plugin
 
-The enabled HTTP catalog exposes `meuhedet_prepare_appointment` and `meuhedet_execute_appointment`. Use `meuhedet_search_doctors` or `meuhedet_search_laboratories` to get a provider ID and check availability. Preparation verifies the signed-in member, provider, exact Israel time and current availability. The proposal names the provider and clinic, with a specialty and known notices when applicable. Required billing, unexpected wizard conditions and an existing appointment for the same provider stop the attempt.
+The enabled HTTP catalog exposes `meuhedet_prepare_appointment` and `meuhedet_execute_appointment`. Use `meuhedet_search_doctors` or `meuhedet_search_laboratories` to get a provider ID and check availability. Preparation verifies the selected patient, provider, exact Israel time and current availability. The proposal names the provider and clinic, with a specialty and known notices when applicable. Required billing, unexpected wizard conditions and an existing appointment for the same provider stop the attempt.
 
 Execution requires the matching in-chat approval. The server rechecks the exact proposal, claims the slot, and sends one create request using the service identifier from the clinic wizard. It reports `booked` only after a successful authenticated calendar read shows one exact new visit.
 

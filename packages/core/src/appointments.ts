@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { UpstreamError, ReauthenticationRequired } from "./errors";
 import { doctor, object, providerId, type Doctor } from "./directory";
 import { MeuhedetTransport, PORTAL_ORIGIN, readCapped, type TransportOptions } from "./transport";
-import { readAppointmentCalendar, readOwnMember, type AccountMemberId } from "./client";
+import { readAppointmentCalendar } from "./client";
+import { readVerifiedPatient, type AccountMemberId } from "./patient-session";
 
 export type AppointmentType = 0 | 1 | 2;
 type ClinicServiceType = 2 | 6;
@@ -271,6 +272,7 @@ export class MeuhedetAppointmentClient {
     return { servicePath, notices, specialization: "", identity };
   }
   async availability(id: string, date: string, appointmentType: AppointmentType, scope: "month" | "day") {
+    if (this.transport.patient) await readVerifiedPatient(this.transport);
     const provider = scheduledProvider(id);
     calendarDate(date);
     if (![0, 1, 2].includes(appointmentType) || !["month", "day"].includes(scope) || provider.type === 6 && appointmentType !== 0)
@@ -281,6 +283,7 @@ export class MeuhedetAppointmentClient {
     const upstreamId = provider.type === 6 ? provider.id : id;
     const result = await this.read(`/api/appointment/${scope === "month" ? "monthly" : "daily"}/${provider.type}/${encodeURIComponent(upstreamId)}/${appointmentType}?${params}`);
     if (!Array.isArray(result)) throw new UpstreamError("UNEXPECTED_RESPONSE_SHAPE");
+    if (this.transport.patient) await readVerifiedPatient(this.transport);
     if (scope === "day") return { scope, providerId: id, date, appointmentType, slots: result.map(slot) };
     return { scope, providerId: id, date, appointmentType, days: result.map(value => {
       const v = object(value);
@@ -312,7 +315,7 @@ export class MeuhedetAppointmentClient {
     if (jerusalemValue(currentTime) !== currentTime || jerusalemValue(newTime) !== newTime ||
         currentStart <= now || newStart <= now || newStart === currentStart)
       throw new UpstreamError("INVALID_RESCHEDULE_TIMES");
-    const owner = await readOwnMember(this.transport);
+    const owner = await readVerifiedPatient(this.transport);
     const rows = (await readAppointmentCalendar(this.transport)).map(object);
     const old = existingVisit(rows, serviceId, currentTime, "reschedule", serviceType);
     if (old.ExternalProviderId === null || rows.some(row => matchesVisit(row, serviceId, newTime, serviceType)))
@@ -347,7 +350,7 @@ export class MeuhedetAppointmentClient {
         fromTime.slice(0, 10) !== date || toTime.slice(0, 10) !== date ||
         Date.parse(fromTime) <= this.now() || Date.parse(toTime) <= Date.parse(fromTime))
       throw new UpstreamError("INVALID_BOOKING_TIMES");
-    const owner = await readOwnMember(this.transport);
+    const owner = await readVerifiedPatient(this.transport);
     const current = (await readAppointmentCalendar(this.transport)).map(object);
     if (current.some(row => matchesClinicProvider(row, serviceId, serviceType))) throw new UpstreamError("APPOINTMENT_ALREADY_PRESENT");
     const { servicePath, identity, specialization, notices } = await this.appointmentClinic({ id: serviceId, type: serviceType }, "booking");
@@ -360,7 +363,9 @@ export class MeuhedetAppointmentClient {
     const prepared: PreparedBooking = {
       choice: { providerId: choice.providerId, date, fromTime, toTime },
       review: { providerId: choice.providerId, date, fromTime, toTime, ...identity, specialization, ...notices },
-      claimKey: createHash("sha256").update(JSON.stringify([choice.providerId, date, fromTime, toTime])).digest("hex"),
+      claimKey: createHash("sha256").update(JSON.stringify(this.transport.patient?.selector
+        ? ["family-booking", owner.id, owner.idType, choice.providerId, date, fromTime, toTime]
+        : [choice.providerId, date, fromTime, toTime])).digest("hex"),
       body: { New: clinicNew(serviceId, date, choice, serviceType) },
     };
     this.bookings.set(prepared, { owner, fingerprint: JSON.stringify(prepared) });
@@ -380,13 +385,13 @@ export class MeuhedetAppointmentClient {
         original.owner.idType !== refreshed.owner.idType)
       throw new UpstreamError("BOOKING_PROPOSAL_CHANGED");
     this.bookings.delete(fresh);
-    const currentOwner = await readOwnMember(this.transport);
+    const currentOwner = await readVerifiedPatient(this.transport);
     if (currentOwner.id !== original.owner.id || currentOwner.idType !== original.owner.idType)
       throw new UpstreamError("ACCOUNT_CONTEXT_MISMATCH");
     if (signal?.aborted) throw new UpstreamError("BOOKING_CANCELLED");
     const outcome = await this.sendBooking(fresh.body);
     try {
-      const owner = await readOwnMember(this.transport);
+      const owner = await readVerifiedPatient(this.transport);
       if (owner.id !== original.owner.id || owner.idType !== original.owner.idType) return "outcome_uncertain";
       const rows = (await readAppointmentCalendar(this.transport)).map(object);
       const { PoiId, PoiType } = fresh.body.New;
@@ -428,7 +433,7 @@ export class MeuhedetAppointmentClient {
     if (previous.type !== 2 || !choice.booking.providerId.startsWith("2_") ||
         choice.oldProviderId === choice.booking.providerId || Date.parse(choice.currentTime) <= this.now())
       throw new UpstreamError("REPLACEMENT_UNAVAILABLE");
-    const owner = await readOwnMember(this.transport);
+    const owner = await readVerifiedPatient(this.transport);
     const rows = (await readAppointmentCalendar(this.transport)).map(object);
     const old = existingVisit(rows, previous.id, choice.currentTime, "replace", 2);
     const row = rows.find(row => matchesVisit(row, previous.id, choice.currentTime))!;
@@ -461,13 +466,13 @@ export class MeuhedetAppointmentClient {
     if (!approved || approved.fingerprint !== JSON.stringify(prepared))
       throw new UpstreamError("REPLACEMENT_PROPOSAL_CHANGED");
     this.replacements.delete(prepared);
-    const owner = await readOwnMember(this.transport);
+    const owner = await readVerifiedPatient(this.transport);
     if (owner.id !== approved.owner.id || owner.idType !== approved.owner.idType)
       throw new UpstreamError("ACCOUNT_CONTEXT_MISMATCH");
     if (signal?.aborted) throw new UpstreamError("RESCHEDULE_CANCELLED");
     await this.sendVisitChange("update", prepared.body);
     try {
-      const member = await readOwnMember(this.transport);
+      const member = await readVerifiedPatient(this.transport);
       if (member.id !== owner.id || member.idType !== owner.idType) return "outcome_uncertain";
       const rows = (await readAppointmentCalendar(this.transport)).map(object);
       const oldCount = rows.filter(row => matchesVisit(row, prepared.body.Old.PoiId, prepared.choice.currentTime)).length;
@@ -491,13 +496,13 @@ export class MeuhedetAppointmentClient {
         original.owner.idType !== refreshed.owner.idType)
       throw new UpstreamError("RESCHEDULE_PROPOSAL_CHANGED");
     this.reschedules.delete(fresh);
-    const ownerBeforeUpdate = await readOwnMember(this.transport);
+    const ownerBeforeUpdate = await readVerifiedPatient(this.transport);
     if (ownerBeforeUpdate.id !== original.owner.id || ownerBeforeUpdate.idType !== original.owner.idType)
       throw new UpstreamError("ACCOUNT_CONTEXT_MISMATCH");
     if (signal?.aborted) throw new UpstreamError("RESCHEDULE_CANCELLED");
     await this.sendVisitChange("update", fresh.body);
     try {
-      const owner = await readOwnMember(this.transport);
+      const owner = await readVerifiedPatient(this.transport);
       if (owner.id !== original.owner.id || owner.idType !== original.owner.idType) return "outcome_uncertain";
       const rows = (await readAppointmentCalendar(this.transport)).map(object);
       const { currentTime, newTime } = fresh.choice;
@@ -517,7 +522,7 @@ export class MeuhedetAppointmentClient {
     const { id: serviceId, type: serviceType } = scheduledProvider(choice.providerId);
     if (jerusalemValue(currentTime) !== currentTime || Date.parse(currentTime) <= this.now())
       throw new UpstreamError("INVALID_CANCELLATION_TIME");
-    const owner = await readOwnMember(this.transport);
+    const owner = await readVerifiedPatient(this.transport);
     const rows = (await readAppointmentCalendar(this.transport)).map(object);
     const deleted = existingVisit(rows, serviceId, currentTime, "cancel", serviceType);
     const { identity } = await this.appointmentClinic({ id: serviceId, type: serviceType }, "cancel");
@@ -544,13 +549,13 @@ export class MeuhedetAppointmentClient {
         original.owner.idType !== refreshed.owner.idType)
       throw new UpstreamError("CANCELLATION_PROPOSAL_CHANGED");
     this.cancellations.delete(fresh);
-    const currentOwner = await readOwnMember(this.transport);
+    const currentOwner = await readVerifiedPatient(this.transport);
     if (currentOwner.id !== original.owner.id || currentOwner.idType !== original.owner.idType)
       throw new UpstreamError("ACCOUNT_CONTEXT_MISMATCH");
     if (signal?.aborted) throw new UpstreamError("CANCELLATION_ABORTED");
     await this.sendVisitChange("delete", fresh.body);
     try {
-      const owner = await readOwnMember(this.transport);
+      const owner = await readVerifiedPatient(this.transport);
       if (owner.id !== original.owner.id || owner.idType !== original.owner.idType) return "outcome_uncertain";
       const rows = (await readAppointmentCalendar(this.transport)).map(object);
       const { PoiId, PoiType } = fresh.body.Deleted;

@@ -41,7 +41,7 @@ export function labListOutput(value: unknown, key: "Stickers" | "Items") {
   return { [key]: array(object(value)[key]).map(item => {
     const row = object(item);
     if (!calendarDay(row.TestDate) && !timestamp(row.TestDate)) throw new UpstreamError("UNEXPECTED_RESPONSE_SHAPE");
-    return { ...select(row, ["TestDate", "InstituteName"]), LabCode: labIdentifier(row.LabCode), StickerId: labIdentifier(row.StickerId) };
+    return { ...select(row, ["InstituteName"]), TestDate: String(row.TestDate), LabCode: labIdentifier(row.LabCode), StickerId: labIdentifier(row.StickerId) };
   }) };
 }
 
@@ -154,10 +154,10 @@ function clinicalText(key: string, value: unknown) {
   return { [key]: value };
 }
 
-export function doctorCorrespondenceOutput(value: unknown, member: AccountMemberId, limit: number) {
+export function doctorCorrespondenceOutput(value: unknown, member: AccountMemberId, limit: number, actor = member) {
   const source = object(value);
   const project = (value: unknown) => ownRows(value, member).filter(row =>
-    row.LoginCustomerId === member.id && row.LoginCustomerIdType === member.idType,
+    row.LoginCustomerId === actor.id && row.LoginCustomerIdType === actor.idType,
   ).slice(0, limit).map(row => {
     const status = row.SecondaryStatus == null ? undefined : select(object(row.SecondaryStatus), ["Key", "Value"]);
     const reply = row.DoctorResponse == null ? undefined : object(row.DoctorResponse);
@@ -168,7 +168,7 @@ export function doctorCorrespondenceOutput(value: unknown, member: AccountMember
       ...clinicalText("Request", row.CustomerReferenceRequest),
       ...clinicalText("PrescriptionRequest", request?.Request),
       ...clinicalText("DoctorReply", reply?.DetailedDesc || reply?.ShortDesc),
-      documents: replyDocuments(row, member).map(({ documentRef, name }) => ({ documentRef, name })),
+      documents: replyDocuments(row, member, actor).map(({ documentRef, name }) => ({ documentRef, name })),
     };
   });
   return { Items: project(source.Items), Pending: project(source.Pending) };

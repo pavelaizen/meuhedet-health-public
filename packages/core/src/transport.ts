@@ -1,15 +1,27 @@
 import { CookieJar, type SerializedCookieJar } from "tough-cookie";
 import { MeuhedetError, ReauthenticationRequired, UpstreamError } from "./errors";
 import type { MeuhedetSession } from "./session";
+import type { PatientBinding } from "./patient-session";
 
 export const PORTAL_ORIGIN = "https://online.meuhedet.co.il";
 export const LOGIN_ORIGIN = "https://login.meuhedet.co.il";
 const origins = new Set([PORTAL_ORIGIN, LOGIN_ORIGIN]);
 const redirects = new Set([301, 302, 303, 307, 308]);
 export type FetchFunction = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+const patientCookie = "meuhedet.current.member2";
+
+function clearPatientCookie(cookies: SerializedCookieJar): SerializedCookieJar {
+  return { ...cookies, cookies: cookies.cookies.filter(cookie => cookie.key !== patientCookie) };
+}
+
+export function ownerSession(session: MeuhedetSession): MeuhedetSession {
+  return { ...session, cookies: clearPatientCookie(session.cookies) };
+}
+
 export interface TransportOptions {
   fetch?: FetchFunction;
   session?: MeuhedetSession;
+  patient?: PatientBinding;
   timeoutMs?: number;
   now?: () => number;
 }
@@ -64,7 +76,9 @@ export class MeuhedetTransport {
   readonly #timeoutMs: number;
   readonly #now: () => number;
   #authenticatedAt?: string;
+  readonly patient?: PatientBinding;
   constructor(options: TransportOptions = {}) {
+    this.patient = options.patient;
     this.#fetch = options.fetch ?? globalThis.fetch;
     this.#timeoutMs = options.timeoutMs ?? 30_000;
     this.#now = options.now ?? Date.now;
@@ -76,7 +90,7 @@ export class MeuhedetTransport {
       typeof options.session.authenticatedAt !== "string" || !Number.isFinite(Date.parse(options.session.authenticatedAt))))
       throw new UpstreamError("INVALID_SESSION");
     try {
-      this.#jar = options.session ? CookieJar.deserializeSync(options.session.cookies) : new CookieJar();
+      this.#jar = options.session ? this.#sessionJar(options.session.cookies) : new CookieJar();
       if (options.session && !allowedCookies(options.session.cookies)) throw new Error();
     } catch { throw new UpstreamError("INVALID_SESSION"); }
     this.#authenticatedAt = options.session?.authenticatedAt;
@@ -85,15 +99,19 @@ export class MeuhedetTransport {
   get hasSession(): boolean { return Boolean(this.#authenticatedAt); }
   async exportSession(): Promise<MeuhedetSession> {
     if (!this.#authenticatedAt) throw new ReauthenticationRequired();
-    return { provider: "meuhedet", version: 1, cookies: await this.#jar.serialize(), authenticatedAt: this.#authenticatedAt };
+    const cookies = await this.#jar.serialize();
+    return { provider: "meuhedet", version: 1, cookies: this.patient ? clearPatientCookie(cookies) : cookies, authenticatedAt: this.#authenticatedAt };
   }
   async exportCookies(): Promise<SerializedCookieJar> { return this.#jar.serialize(); }
   importCookies(cookies: SerializedCookieJar): void {
     try {
       if (!allowedCookies(cookies)) throw new Error();
-      this.#jar = CookieJar.deserializeSync(cookies);
+      this.#jar = this.#sessionJar(cookies);
     }
     catch { throw new UpstreamError("INVALID_SESSION"); }
+  }
+  #sessionJar(cookies: SerializedCookieJar): CookieJar {
+    return CookieJar.deserializeSync(this.patient ? clearPatientCookie(cookies) : cookies);
   }
   async clearSession(): Promise<void> { await this.#jar.removeAllCookies(); this.#authenticatedAt = undefined; }
   async request(input: string | URL, init: RequestInit = {}): Promise<Response> {
@@ -106,6 +124,9 @@ export class MeuhedetTransport {
     for (let hop = 0; hop <= 8; hop++) {
       const protectedRequest = Boolean(this.#authenticatedAt) && url.origin === PORTAL_ORIGIN;
       const outbound = new Headers(headers);
+      if (this.patient?.selector && url.origin === PORTAL_ORIGIN) {
+        await this.#jar.setCookie(patientCookie + "=" + encodeURIComponent(this.patient.selector) + "; Path=/; Secure", url.href);
+      }
       const cookies = await this.#jar.getCookieString(url.href);
       if (cookies) outbound.set("cookie", cookies);
       let response: Response;

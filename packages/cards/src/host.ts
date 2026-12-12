@@ -4,6 +4,7 @@ export interface AppointmentView {
   language?: "en" | "ru" | "he";
   expiresAt: string;
   approvalToken?: string;
+  patientName?: string;
   retryConflict?: boolean;
   review: {
     doctor: string; clinic: string; specialization?: string;
@@ -43,9 +44,11 @@ export interface SignInView {
   hasSavedDetails?: boolean;
   savedProfileOnly?: boolean;
   resumeRequest?: boolean;
+  requireResumeIntent?: boolean;
+  resumeIntent?: { tool: string; args: Record<string, unknown> };
   language?: "en" | "ru" | "he";
 }
-export type ConnectSignInCard = (render: (view: SignInView) => void) => {
+export type ConnectSignInCard = (render: (view: SignInView, newRequest?: boolean) => void) => {
   start(element: HTMLElement): Promise<void>;
   resume?(text: string): Promise<void>;
   act(input: {

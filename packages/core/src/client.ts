@@ -1,12 +1,12 @@
-import { ReauthenticationRequired, UpstreamError } from "./errors";
-import { safeClinical } from "./privacy";
+import { UpstreamError } from "./errors";
 import type { MeuhedetSession } from "./session";
-import { MeuhedetTransport, PORTAL_ORIGIN, readCapped, readCappedBytes, type TransportOptions } from "./transport";
+import { MeuhedetTransport, PORTAL_ORIGIN, readCappedBytes, type TransportOptions } from "./transport";
 import { replyDocuments } from "./doctor-documents";
 import { object } from "./directory";
 import { visitSummaryRows, type VisitSummaryQuery } from "./visit-summaries";
 
-export interface AccountMemberId { id: string; idType: number; }
+import { readClinical } from "./clinical";
+import { readVerifiedPatient, readPatientIdentity, type AccountMemberId } from "./patient-session";
 
 /** Account operations observed in Meuhedet's public first-party frontend. */
 export class MeuhedetClient {
@@ -16,12 +16,16 @@ export class MeuhedetClient {
   async logout(): Promise<void> { await this.transport.clearSession(); }
 
   /** Small dashboard preview. */
-  async labStickers(): Promise<unknown> { return readApi(this.transport, "PersonalDashboardApi/LabStickers", false, "Stickers"); }
+  async labStickers(): Promise<unknown> {
+    await this.ownMemberId();
+    return readApi(this.transport, "PersonalDashboardApi/LabStickers", false, "Stickers");
+  }
   /** Lab list for an explicit date window; server boundary semantics are unverified. */
   async labStickersRange(fromDate: string, toDate: string): Promise<unknown> {
     const from = localDay(fromDate);
     const to = localDay(toDate);
     if (from.getTime() > to.getTime()) throw new UpstreamError("INVALID_DATE_RANGE");
+    await this.ownMemberId();
     return readClinical(this.transport, new URL("/umbraco/api/LabApi/Stickers", PORTAL_ORIGIN), {
       method: "POST",
       body: JSON.stringify({ FromDate: shiftedIso(from), ToDate: shiftedIso(to) }),
@@ -32,6 +36,7 @@ export class MeuhedetClient {
     if (!/^\d+$/.test(labCode) || !/^\d+$/.test(stickerId) || !/^\d{8}$/.test(date) ||
       !validCompactDay(date))
       throw new UpstreamError("INVALID_LAB_STICKER_REFERENCE");
+    await this.ownMemberId();
     const url = new URL(`/api/labs/${labCode}/stickers/${stickerId}`, PORTAL_ORIGIN);
     url.searchParams.set("date", date);
     const value = await readClinical(this.transport, url, { headers: { "x-node-id": "8414" } });
@@ -75,7 +80,7 @@ export class MeuhedetClient {
   }
   async visitApprovals(): Promise<unknown> { return this.#read("OnlineCommunicationApi/GetVisitsApprovals"); }
   async issueCardlessVisitCode(): Promise<string> {
-    const { Guid: guid } = await readOwnUser(this.transport);
+    const { selector: guid } = await readPatientIdentity(this.transport);
     if (typeof guid !== "string" || guid.length > 512 || /[^\x20-\x7e]/.test(guid))
       throw new UpstreamError("ACCOUNT_CONTEXT_MISMATCH");
     const value = object(await readClinical(this.transport,
@@ -88,7 +93,7 @@ export class MeuhedetClient {
     return code;
   }
   async visitReferrals(): Promise<unknown> { return this.#read("OnlineCommunicationApi/GetVisitsRefs"); }
-  async ownMemberId(): Promise<AccountMemberId> { return readOwnMember(this.transport); }
+  async ownMemberId(): Promise<AccountMemberId> { return readVerifiedPatient(this.transport); }
   async doctorCorrespondence(): Promise<unknown> {
     const url = new URL("/umbraco/api/OnlineCommunicationApi/OnlineReferences", PORTAL_ORIGIN);
     return readClinical(this.transport, url, { headers: { "x-support-online-references": "1" } }, "Items", "Pending");
@@ -155,7 +160,7 @@ export class MeuhedetClient {
     const member = await this.ownMemberId();
     const box = object(await this.doctorCorrespondence());
     const rows = [...box.Items as unknown[], ...box.Pending as unknown[]];
-    const matches = rows.flatMap(r => replyDocuments(object(r), member)).filter(f => f.documentRef === documentRef);
+    const matches = rows.flatMap(r => replyDocuments(object(r), member, this.transport.patient?.owner)).filter(f => f.documentRef === documentRef);
     const file = matches[0];
     if (matches.length !== 1 || !file.guid) throw new UpstreamError("DOCUMENT_NOT_IN_OWN_REPLIES");
     const url = new URL("/umbraco/api/OnlineCommunicationApi/ReferenceFile?guid=" + file.guid, PORTAL_ORIGIN);
@@ -179,25 +184,6 @@ export class MeuhedetClient {
   async #read(path: string, post = false, collection?: string): Promise<unknown> {
     return readApi(this.transport, path, post, collection);
   }
-}
-
-async function readOwnUser(transport: MeuhedetTransport) {
-  const url = new URL("/api/Personal/User", PORTAL_ORIGIN);
-  url.searchParams.set("currentNodeId", "2327");
-  const identity = await readClinical(transport, url) as {
-    LoginUser?: { Id?: unknown; IdType?: unknown };
-    CurrentUser?: { Id?: unknown; IdType?: unknown; Guid?: unknown };
-  };
-  const login = identity.LoginUser;
-  if (typeof login?.Id !== "string" || !login.Id || typeof login.IdType !== "number" || !Number.isInteger(login.IdType) ||
-      identity.CurrentUser?.Id !== login.Id || identity.CurrentUser?.IdType !== login.IdType)
-    throw new UpstreamError("ACCOUNT_CONTEXT_MISMATCH");
-  return { Id: login.Id, IdType: login.IdType, Guid: identity.CurrentUser.Guid };
-}
-
-export async function readOwnMember(transport: MeuhedetTransport): Promise<AccountMemberId> {
-  const user = await readOwnUser(transport);
-  return { id: user.Id, idType: user.IdType };
 }
 
 /** The full calendar supplies the per-appointment Change action and old time fields. */
@@ -229,44 +215,6 @@ function shiftedIso(date: Date): string {
 export async function readApi(transport: MeuhedetTransport, path: string, post = false, collection?: string): Promise<unknown> {
     const url = new URL("/umbraco/api/" + path, PORTAL_ORIGIN);
     return readClinical(transport, url, post ? { method: "POST", body: "{}" } : {}, ...(collection ? [collection] : []));
-}
-async function readClinical(transport: MeuhedetTransport, url: URL, init: RequestInit = {}, ...collections: string[]): Promise<unknown> {
-    if (!transport.hasSession) throw new ReauthenticationRequired();
-    url.searchParams.set("uniq_param", String(Date.now()));
-    const headers = new Headers(init.headers);
-    for (const [key, value] of Object.entries({
-      accept: "application/json, text/plain, */*",
-      "content-type": "application/json",
-      locale: "he-IL",
-      "x-node-id": "2327",
-      "x-requested-with": "XMLHttpRequest",
-      "x-platform": "1",
-    })) if (!headers.has(key)) headers.set(key, value);
-    const response = await transport.request(url, {
-      ...init,
-      method: init.method ?? "GET",
-      headers,
-    });
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined);
-      throw new UpstreamError("HTTP_ERROR", response.status);
-    }
-    if (!response.headers.get("content-type")?.toLowerCase().includes("json")) {
-      await response.body?.cancel().catch(() => undefined);
-      await transport.clearSession();
-      throw new ReauthenticationRequired(response.status);
-    }
-    const raw = await readCapped(response);
-    let value: unknown;
-    try { value = JSON.parse(raw); }
-    catch { throw new UpstreamError("INVALID_JSON", response.status); }
-    if (value === null || typeof value !== "object") throw new UpstreamError("UNEXPECTED_RESPONSE_SHAPE", response.status);
-    if ("Message" in value) throw new UpstreamError("UNEXPECTED_RESPONSE_SHAPE", response.status);
-    for (const collection of collections) {
-      if (!Array.isArray((value as Record<string, unknown>)[collection]))
-        throw new UpstreamError("UNEXPECTED_RESPONSE_SHAPE", response.status);
-    }
-    return safeClinical(value);
 }
 export function connect(session: MeuhedetSession): MeuhedetClient {
   return new MeuhedetClient({ session });
