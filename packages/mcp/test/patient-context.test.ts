@@ -87,7 +87,6 @@ async function fixture(existingAppointments = false, importedSelection = false) 
     }
   };
   const server = createMeuhedetHttpMcp({
-    familyProfiles: true,
     profileStore: { load: async () => ({ username: "123456789", mobilePhoneNumber: "0500000000" }), save: async () => {}, delete: async () => {} },
     createAuth: () => ({
       beginLogin: async () => ({ id: "mock-challenge" }),
@@ -296,4 +295,19 @@ it("starts on the owner profile when a browser session was imported with a famil
     expect(f.calendarPatients).toEqual(["owner"]);
     expect(f.storedCookies()).toEqual([]);
   } finally { await f.close(); }
+});
+
+it.each([undefined, false])("advertises the family profile catalog with HTTP configuration %s", async familyProfiles => {
+  const server = createMeuhedetHttpMcp({ familyProfiles });
+  const client = new Client({ name: "family-catalog-default-test", version: "1" }, {
+    versionNegotiation: { mode: { pin: "2026-07-28" } },
+  });
+  try {
+    await client.connect(new StreamableHTTPClientTransport(new URL("http://localhost/mcp"), { fetch: async (input, init) =>
+      server.handler.fetch(new Request(input, init)),
+    }));
+    const { tools } = await client.listTools();
+    const profiles = tools.filter(tool => ["meuhedet_list_profiles", "meuhedet_select_profile"].includes(tool.name));
+    expect(profiles).toHaveLength(familyProfiles === false ? 0 : 2);
+  } finally { await client.close(); server.close(); }
 });

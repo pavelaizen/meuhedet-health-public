@@ -82,7 +82,7 @@ async function fixture(form: boolean, previewOnly = false, useHttp = false, canc
   let chatSession = "demo-conversation";
   let closeServer: () => Promise<void>;
   if (useHttp) {
-    const http = createMeuhedetHttpMcp(options);
+    const http = createMeuhedetHttpMcp({ ...options, familyProfiles: false });
     const httpClient = new StreamableHTTPClientTransport(new URL("http://localhost/mcp"), {
       fetch: async (input, init) => {
         const request = new Request(input, init);

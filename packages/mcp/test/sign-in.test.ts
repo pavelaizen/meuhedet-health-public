@@ -186,7 +186,7 @@ it.each(["ChatGPT", "custom host"])("binds the HTTP sign-in flow to a conversati
   const completeLogin = vi.fn(async () => session);
   let chat = "demo-chat", identity = "demo-user";
   const customScope = () => identity ? JSON.stringify([identity, chat]) : undefined;
-  const http = createMeuhedetHttpMcp({ inChatSignIn: true,
+  const http = createMeuhedetHttpMcp({ inChatSignIn: true, familyProfiles: false,
     approvalScope: host === "custom host" ? customScope : undefined,
     store: { load: async () => null, save, delete: async () => {} },
     profileStore: { load: async () => details, save: async () => {}, delete: async () => {} },

@@ -10,7 +10,8 @@ const mcpUrl = "http://localhost/mcp";
 
 export function createMeuhedetHttpMcp(options: McpOptions = {}) {
   const config: McpOptions = { ...options, readOnly: true, allowBooking: false,
-    allowReschedule: options.allowReschedule === true, previewReschedule: true, approvalScope: options.approvalScope ?? chatGptApprovalScope };
+    familyProfiles: options.familyProfiles ?? true, allowReschedule: options.allowReschedule === true,
+    previewReschedule: true, approvalScope: options.approvalScope ?? chatGptApprovalScope };
   const account = createAccountRuntime(config);
   const handler = createMcpHandler(() => createMeuhedetMcpServer(config, account), { maxRequestBodySize: maxBodyBytes });
   return { handler, close: account.close };

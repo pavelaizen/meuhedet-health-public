@@ -32,7 +32,7 @@ After Meuhedet verifies a booking, move or cancellation, the card offers a separ
 
 ## Family profiles on the private tunnel
 
-Set `MEUHEDET_HTTP_FAMILY_PROFILES=1` on an existing private HTTP instance, then refresh the plugin's tools. The option requires verified workspace, user and conversation metadata supplied by the tunnel. Each instance still uses one Meuhedet login and its private state directory.
+Family profiles are enabled by default on private HTTP instances. Refresh an existing connection's plugin tools after upgrading to this configuration. Set `MEUHEDET_HTTP_FAMILY_PROFILES=0` to keep an instance owner-only. The option requires verified workspace, user and conversation metadata supplied by the tunnel. Each instance still uses one Meuhedet login and its private state directory.
 
 Use `meuhedet_list_profiles` to resolve a named patient. The connector lists the owner and the family profiles returned to that login by Meuhedet. For one request pass the profile's `profileRef` to the personal tool, and for an explicit switch use `meuhedet_select_profile`. Each chat starts with the owner and keeps its saved selection across server restarts. A withdrawn or unrecognized selection returns an error and requires an explicit choice.
 

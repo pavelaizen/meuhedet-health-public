@@ -32,9 +32,10 @@ export async function runMcp(args: string[]): Promise<number> {
     return 0;
   }
   if (args.length === 1 && args[0] === "--reschedule-http") {
+    const familyProfiles = process.env.MEUHEDET_HTTP_FAMILY_PROFILES;
     try {
       return await awaitStdioShutdown(await serveMeuhedetHttpMcp("/run/tunnel/meuhedet-mcp.sock", {
-        familyProfiles: process.env.MEUHEDET_HTTP_FAMILY_PROFILES === "1",
+        familyProfiles: familyProfiles === undefined ? undefined : familyProfiles === "1",
         allowNewAppointments: process.env.MEUHEDET_HTTP_BOOKING === "1",
         allowReschedule: process.env.MEUHEDET_HTTP_RESCHEDULE === "1",
         rescheduleCard: process.env.MEUHEDET_HTTP_RESCHEDULE_CARD === "1",
