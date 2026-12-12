@@ -58,7 +58,7 @@ Configure your MCP host to launch the following command, replacing the path with
 | `mcp --reschedule-http` | Private HTTP over a Unix socket for a tunnel. Uses the read-only catalog with move previews. Family profiles, booking, moving, cancellation, sign-in renewal and cards are separately configurable. |
 | `mcp` | Default local stdio catalog with in-chat sign-in, the additional medication and approval readers, and a doctor-booking workflow. Execution requires host approval and `MEUHEDET_ENABLE_BOOKING=1`. Its booking-status tool reads the local attempt marker. |
 
-For private HTTP, enable the required operations individually with `MEUHEDET_HTTP_BOOKING`, `MEUHEDET_HTTP_RESCHEDULE` and `MEUHEDET_HTTP_CANCELLATION` set to `1`. Use `MEUHEDET_HTTP_APPOINTMENT_CARDS=1` for card confirmation in compatible hosts without form elicitation, or `MEUHEDET_HTTP_RESCHEDULE_CARD=1` for move cards alone. See [appointment setup](docs/APPOINTMENTS.md#transfer-an-existing-visit) and the [Linux deployment guide](deploy/mini/README.md).
+The private ChatGPT tunnel launcher enables booking, rescheduling, cancellation, and their confirmation cards by default. When starting the private HTTP command directly, enable each operation with `MEUHEDET_HTTP_BOOKING`, `MEUHEDET_HTTP_RESCHEDULE`, and `MEUHEDET_HTTP_CANCELLATION` set to `1`. Use `MEUHEDET_HTTP_APPOINTMENT_CARDS=1` for card confirmation in compatible hosts without form elicitation, or `MEUHEDET_HTTP_RESCHEDULE_CARD=1` for move cards alone. See [appointment setup](docs/APPOINTMENTS.md#transfer-an-existing-visit) and the [Linux deployment guide](deploy/mini/README.md).
 
 ### Connect ChatGPT through Secure MCP Tunnel
 
@@ -66,16 +66,20 @@ Verified on December 11, 2026, in a personal ChatGPT Free workspace. ChatGPT con
 
 1. In OpenAI Platform, create a Secure MCP Tunnel and associate it with the intended ChatGPT workspace. Create a restricted runtime API key with **Tunnels → Read and Use**. [OpenAI tunnel guide](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
 2. On your private host, give the server and tunnel client access to a private `/run/tunnel` directory and set `MEUHEDET_CONFIG_DIR` to a dedicated session directory. Set `MEUHEDET_HTTP_SIGN_IN=1` and `MEUHEDET_HTTP_SIGN_IN_ALLOW_ENROLLMENT=1` for first-time sign-in in chat. Start `node dist/cli.js mcp --reschedule-http`. Run `tunnel-client` with the tunnel ID and runtime key, pointing it to `url=http://localhost/mcp,channel=main,unix-socket=/run/tunnel/meuhedet-mcp.sock`. The client connects outbound to OpenAI.
-3. In **ChatGPT → Plugins → Add → Add custom MCP server**, select **Tunnel**, enter the ID, and create and connect the plugin. Use **No authentication** for the local Unix socket setup with access restricted to the intended workspace.
+3. In **ChatGPT → Plugins → Add → Add custom MCP server**, enter **Meuhedet** as the app name, select **Tunnel**, enter the ID, and create and connect the plugin. Use **No authentication** for the local Unix socket setup with access restricted to the intended workspace.
 4. Open the plugin in a chat and ask it to show the Meuhedet sign-in card. Enter your account details and the SMS code in the card.
 
 ### Sign-in and account scope
 
 The server uses one local Meuhedet session. In a compatible MCP Apps host, `meuhedet_sign_in` opens a private card where the user requests and enters the SMS code. Set `MEUHEDET_HTTP_SIGN_IN=1` for a private HTTP sign-in card. In a dedicated single-user deployment, `MEUHEDET_HTTP_SIGN_IN_ALLOW_ENROLLMENT=1` also lets the user create the first profile from that card. After reauthentication, a compatible host can continue the pending request from the card. Other options include interactive terminal login, the local browser form and importing your own serialized session. The optional keepalive (`MEUHEDET_SESSION_KEEPALIVE=1` in read-only or private HTTP modes) can keep an active session in use. Meuhedet may still require a fresh sign-in.
 
-### Family profiles in ChatGPT
+### Multiple patient profiles in ChatGPT
 
-Family profiles are enabled by default on the private HTTP connector. Existing ChatGPT connections should refresh the plugin tools after upgrading to this configuration. Set `MEUHEDET_HTTP_FAMILY_PROFILES=0` for owner-only access. Meuhedet supplies the list of authorized family members for that login. The owner is the default. To check another person's records once, ask for that patient by name. To keep using a family member's profile, explicitly switch the current chat. Other chats keep their own selections.
+The private HTTP connector supports multiple patient profiles by default. Each instance uses one Meuhedet login and can access the owner and the family profiles Meuhedet authorizes for that login. Give each independent Meuhedet login its own private instance and session directory. Set `MEUHEDET_HTTP_FAMILY_PROFILES=0` for owner-only access. On an existing ChatGPT connection, refresh the plugin tools to pick up family profile support.
+
+- **See available profiles.** Ask “Which patient profiles can I use in Meuhedet?”
+- **Look up a family member once.** Ask “Show the latest lab results for [family member].” The chat keeps its current selection.
+- **Switch for the rest of this chat.** Ask “Switch this chat to [family member] in Meuhedet.” Each new chat starts with the account owner. Other chats keep their own selections.
 
 For appointment changes and temporary visit codes, the confirmation card names the exact patient. A stale card or a reference issued for another patient requires a fresh lookup. After SMS sign-in, a supported interrupted read can resume with its original patient and filters. Appointment changes require fresh confirmation.
 

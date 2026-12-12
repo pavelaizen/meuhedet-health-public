@@ -22,6 +22,12 @@ The runtime publishes no ports. It runs as a non-root user, has a read-only root
 
 The launcher always starts `mcp --read-only`. This exposes the public doctor directory, available slots, upcoming appointments, lab summaries and supported lab measurements, referral summaries, prescription history, and online doctor correspondence. It omits hidden lab items, attachments, and other fields outside the explicit tool projections. Some clinical documents are shown only on the portal. See [MCP modes](../../docs/MCP.md).
 
+## Private ChatGPT connections
+
+Use `run-larisa-tunnel` for a dedicated instance with its own tunnel and session directory. It enables booking, rescheduling, cancellation, and their confirmation cards by default. Set an individual `MEUHEDET_HTTP_BOOKING`, `MEUHEDET_HTTP_RESCHEDULE`, `MEUHEDET_HTTP_CANCELLATION`, or `MEUHEDET_HTTP_APPOINTMENT_CARDS` variable to `0` to opt out.
+
+Enter **Meuhedet** as the app name in ChatGPT when creating the connection. The name is saved in the ChatGPT workspace and can be edited in the plugin settings.
+
 ## Automatic releases for private HTTP instances
 
 On a host that already runs the private tunnel containers, install `release.sh` and `check-tunnel.cjs` in a private release directory. Give its bare Git checkout `repo.git` read-only access to the source repository, with that repository configured as `origin`. Each release discovers running containers whose names start with `meuhedet` and whose entrypoint includes `/opt/run-larisa-tunnel`. Give each instance its own Compose file and `/state` mount. Run `release.sh --list-instances` to see which containers will be included.

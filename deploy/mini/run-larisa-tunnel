@@ -15,6 +15,11 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
+export MEUHEDET_HTTP_BOOKING="${MEUHEDET_HTTP_BOOKING-1}"
+export MEUHEDET_HTTP_RESCHEDULE="${MEUHEDET_HTTP_RESCHEDULE-1}"
+export MEUHEDET_HTTP_CANCELLATION="${MEUHEDET_HTTP_CANCELLATION-1}"
+export MEUHEDET_HTTP_APPOINTMENT_CARDS="${MEUHEDET_HTTP_APPOINTMENT_CARDS-1}"
+
 /usr/local/bin/node /app/dist/cli.js mcp --reschedule-http &
 mcp_pid=$!
 attempt=0
