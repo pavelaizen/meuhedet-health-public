@@ -81,6 +81,7 @@ export interface PreparedCancellation {
   choice: CancellationChoice;
   review: CancellationReview;
   claimKey: string;
+  bookingClaimKey?: string;
   body: { Deleted: ExistingVisit<ClinicServiceType> & { Platform: null; Email: null; Phone: null } };
 }
 export type CancellationOutcome = "cancelled" | "old_appointment_observed" | "outcome_uncertain";
@@ -188,6 +189,11 @@ function visitClaimKey(owner: AccountMemberId, id: string, time: string, service
   // Preserve the shared doctor transfer and cancellation key for existing attempts.
   const action = serviceType === 6 ? "reschedule-laboratory" : "reschedule";
   return createHash("sha256").update(JSON.stringify([action, owner.id, owner.idType, id, time])).digest("hex");
+}
+
+function bookingClaimKey({ providerId, date, fromTime, toTime }: AppointmentChoice, delegate?: AccountMemberId): string {
+  const slot = [providerId, date, fromTime, toTime];
+  return createHash("sha256").update(JSON.stringify(delegate ? ["family-booking", delegate.id, delegate.idType, ...slot] : slot)).digest("hex");
 }
 
 function existingVisit<Type extends ClinicServiceType>(
@@ -363,9 +369,7 @@ export class MeuhedetAppointmentClient {
     const prepared: PreparedBooking = {
       choice: { providerId: choice.providerId, date, fromTime, toTime },
       review: { providerId: choice.providerId, date, fromTime, toTime, ...identity, specialization, ...notices },
-      claimKey: createHash("sha256").update(JSON.stringify(this.transport.patient?.selector
-        ? ["family-booking", owner.id, owner.idType, choice.providerId, date, fromTime, toTime]
-        : [choice.providerId, date, fromTime, toTime])).digest("hex"),
+      claimKey: bookingClaimKey(choice, this.transport.patient?.selector ? owner : undefined),
       body: { New: clinicNew(serviceId, date, choice, serviceType) },
     };
     this.bookings.set(prepared, { owner, fingerprint: JSON.stringify(prepared) });
@@ -526,10 +530,14 @@ export class MeuhedetAppointmentClient {
     const rows = (await readAppointmentCalendar(this.transport)).map(object);
     const deleted = existingVisit(rows, serviceId, currentTime, "cancel", serviceType);
     const { identity } = await this.appointmentClinic({ id: serviceId, type: serviceType }, "cancel");
+    const date = currentTime.slice(0, 10);
     const prepared: PreparedCancellation = {
       choice: { providerId: choice.providerId, currentTime },
       review: { providerId: choice.providerId, currentTime, ...identity },
       claimKey: visitClaimKey(owner, serviceId, currentTime, serviceType),
+      bookingClaimKey: bookingClaimKey({
+        providerId: choice.providerId, date, fromTime: currentTime, toTime: jerusalemValue(date + deleted.EndTime.slice(10, 19)),
+      }, this.transport.patient?.selector ? owner : undefined),
       body: { Deleted: { ...deleted, Platform: null, Email: null, Phone: null } },
     };
     this.cancellations.set(prepared, { fingerprint: JSON.stringify(prepared), owner });

@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { CookieJar } from "tough-cookie";
+import { createHash } from "node:crypto";
 import { MeuhedetAppointmentClient } from "../src/appointments";
 
 const provider = {
@@ -243,6 +244,8 @@ it("prepares an exact cancellation without changing a visit and shares its attem
   expect(prepared.review).toMatchObject(cancelChoice);
   expect(JSON.stringify(prepared.review)).not.toContain(old.ExternalAppointmentId);
   expect(prepared.claimKey).toBe((await f.client.prepareReschedule(choice)).claimKey);
+  const slot = [choice.providerId, "2027-06-14", choice.currentTime, "2027-06-14T11:30:00+03:00"];
+  expect(prepared.bookingClaimKey).toBe(createHash("sha256").update(JSON.stringify(slot)).digest("hex"));
   await expect(f.client.submitCancellation(prepared)).rejects.toMatchObject({ code: "CANCELLATION_DISABLED" });
   expect(f.cancellations()).toHaveLength(0);
 });

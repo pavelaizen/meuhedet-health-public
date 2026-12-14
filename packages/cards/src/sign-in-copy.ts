@@ -19,7 +19,8 @@ export const signInCopy = {
     otpWaiting: "The card is still waiting for the SMS code.", requestHere: "You can request an SMS code here.",
     requesting: "Requesting your SMS code…", connecting: "Connecting your account…",
     continued: "ChatGPT can now continue your request.", manualContinue: "Ask ChatGPT to continue your Meuhedet request.",
-    profileFollowUp: "I signed in to Meuhedet. Resume the interrupted read by calling exactly this tool with these parameters. If the profile is unavailable, ask me to select the patient.",
+    profileFollowUp: "I signed in to Meuhedet. Continue the interrupted request with exactly this tool and these parameters. If the profile is unavailable, ask me to select the patient. Appointment changes require fresh confirmation.",
+    profileLookupFollowUp: "I signed in to Meuhedet. Use meuhedet_list_profiles to verify the intended patient for my interrupted request. Continue only if the patient is clear from this conversation. Appointment changes require fresh confirmation.",
     followUp: "I signed in to Meuhedet. Continue my last request. For appointment changes, check the current status and ask for confirmation.",
   },
   ru: {
@@ -42,7 +43,8 @@ export const signInCopy = {
     otpWaiting: "Карточка ждёт код из SMS.", requestHere: "Здесь можно запросить SMS-код.",
     requesting: "Запрашиваем код по SMS…", connecting: "Подключаем аккаунт…",
     continued: "ChatGPT может продолжить ваш запрос.", manualContinue: "Попросите ChatGPT продолжить запрос к Meuhedet.",
-    profileFollowUp: "Вход в Meuhedet завершён. Продолжи прерванное чтение, вызвав именно этот инструмент с этими параметрами. Если профиль недоступен, попроси меня выбрать пациента.",
+    profileFollowUp: "Вход в Meuhedet завершён. Продолжи прерванный запрос этим инструментом с этими параметрами. Если профиль недоступен, попроси выбрать пациента. Для изменения записи нужно новое подтверждение.",
+    profileLookupFollowUp: "Вход в Meuhedet завершён. Вызови meuhedet_list_profiles и проверь профиль пациента для прерванного запроса. Продолжи, если из этого чата однозначно понятно, о ком речь. Для изменения записи нужно новое подтверждение.",
     followUp: "Вход в Meuhedet завершён. Продолжи мой последний запрос. Перед изменением записи проверь её статус и запроси подтверждение.",
   },
   he: {
@@ -65,7 +67,8 @@ export const signInCopy = {
     otpWaiting: "הכרטיס עדיין ממתין לקוד מה-SMS.", requestHere: "אפשר לבקש כאן קוד ב-SMS.",
     requesting: "מבקשים קוד ב-SMS…", connecting: "החשבון מתחבר…",
     continued: "ChatGPT יכול להמשיך את הבקשה.", manualContinue: "אפשר לבקש מ-ChatGPT להמשיך את הבקשה למאוחדת.",
-    profileFollowUp: "התחברתי למאוחדת. המשך את הקריאה שנקטעה באמצעות הכלי והפרמטרים הבאים. אם הפרופיל אינו זמין, בקש ממני לבחור מטופל.",
+    profileFollowUp: "התחברתי למאוחדת. המשך את הבקשה שנקטעה עם הכלי והפרמטרים הבאים. אם הפרופיל אינו זמין, בקש ממני לבחור מטופל. שינוי תור דורש אישור חדש.",
+    profileLookupFollowUp: "התחברתי למאוחדת. השתמש ב-meuhedet_list_profiles כדי לוודא את פרופיל המטופל של הבקשה שנקטעה. המשך רק אם ברור מהשיחה מיהו המטופל. שינוי תור דורש אישור חדש.",
     followUp: "התחברתי למאוחדת. המשך את הבקשה האחרונה שלי. לפני שינוי תור, בדוק את מצבו ובקש אישור.",
   },
 };

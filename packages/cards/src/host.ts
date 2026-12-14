@@ -1,3 +1,5 @@
+import type { appointmentPreparationCopy } from "./appointment-copy";
+
 /** Values exchanged between the appointment view and its trusted browser adapter. */
 export interface AppointmentView {
   proposalId: string;
@@ -24,15 +26,16 @@ interface CardState {
 /** Deliver the initial view in start(), after the card has installed its handlers. */
 export type ConnectAppointmentCard = (events: {
   render(view: AppointmentView): void;
+  showPreparationStatus(status: keyof typeof appointmentPreparationCopy.en, language?: string): void;
   teardown(): void;
 }) => {
   start(element: HTMLElement, ready: (canDownload: boolean) => void): Promise<void>;
   confirm(proposal: { proposalId: string; approvalToken: string }): Promise<{
-    state?: string; error?: { code: string }; replacementCard?: AppointmentView;
+    state?: string; error?: { code: string }; resumeId?: string; replacementCard?: AppointmentView;
   }>;
   savedState(): CardState | undefined;
   saveState(state: CardState): void;
-  reportOutcome(state: string, text: string): Promise<unknown>;
+  reportOutcome(state: string, text: string, resumeId?: string): Promise<unknown>;
   sendMessage(text: string): Promise<void>;
   downloadCalendar(text: string): Promise<void>;
 };

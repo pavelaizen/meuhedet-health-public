@@ -19,6 +19,7 @@ async function fixture(existingAppointments = false, importedSelection = false) 
   const session: MeuhedetSession = { provider: "meuhedet", version: 1, authenticatedAt: stamp, cookies: await cookies.serialize() };
   let saved: MeuhedetSession | null = session;
   let revoked = false;
+  let expiredAtPortal = false;
   let chat = "chat-a";
   let created = 0;
   let booked = false;
@@ -38,6 +39,7 @@ async function fixture(existingAppointments = false, importedSelection = false) 
   const storedContext = new Map<string, { patientRef: string; revision: string }>();
   const store = { load: async () => saved, save: async (value: MeuhedetSession) => { saved = value; }, delete: async () => { saved = null; } };
   const fetch: FetchFunction = async (url, init) => {
+    if (expiredAtPortal) return new Response(null, { status: 401 });
     const selected = new Headers(init?.headers).get("cookie")?.includes(dependent.Guid) ? dependent : owner;
     const path = new URL(url.toString()).pathname;
     switch (path) {
@@ -90,7 +92,10 @@ async function fixture(existingAppointments = false, importedSelection = false) 
     profileStore: { load: async () => ({ username: "123456789", mobilePhoneNumber: "0500000000" }), save: async () => {}, delete: async () => {} },
     createAuth: () => ({
       beginLogin: async () => ({ id: "mock-challenge" }),
-      completeLogin: async () => ({ ...session, authenticatedAt: "2026-12-07T00:01:00Z" }),
+      completeLogin: async () => {
+        expiredAtPortal = false;
+        return { ...session, authenticatedAt: "2026-12-07T00:01:00Z" };
+      },
       cancelLogin: async () => {},
     }),
     patientContextStore: { load: async key => storedContext.get(key), save: async (key, value) => { storedContext.set(key, value); } },
@@ -112,7 +117,8 @@ async function fixture(existingAppointments = false, importedSelection = false) 
     active: { profileRef: string }; profiles: { profileRef: string; name: string }[];
   };
   return { call, profiles, calendarPatients, codePatients, labPatients, changes, appointments, newTime, expire: () => { saved = null; }, setChat: (id: string) => { chat = id; }, revoke: () => { revoked = true; },
-    wasCreated: () => created, storedCookies: () => saved?.cookies.cookies, close: async () => { await client.close(); server.close(); } };
+    expireAtPortal: () => { expiredAtPortal = true; }, wasCreated: () => created,
+    storedCookies: () => saved?.cookies.cookies, close: async () => { await client.close(); server.close(); } };
 }
 
 it("keeps one-off selection separate from the saved profile for each conversation", async () => {
@@ -234,6 +240,114 @@ it("resumes only the exact interrupted read and preserves the saved patient afte
     expect((await f.call("meuhedet_sign_in_action", { flowId, action: "otp", code: "123456" })).structuredContent).toMatchObject({ state: "complete" });
     expect((await f.call("meuhedet_future_appointments")).structuredContent).toMatchObject({ patient: { name: dependent.FullName } });
     expect(f.calendarPatients).toEqual(["dependent"]);
+  } finally { await f.close(); }
+});
+
+it("resumes profile lookup after the portal expires a saved session", async () => {
+  const f = await fixture();
+  try {
+    f.expireAtPortal();
+    const interrupted = await f.call("meuhedet_list_profiles");
+    const result = interrupted.structuredContent as { resumeId?: string };
+    expect(result).toMatchObject({ error: { code: "REAUTHENTICATION_REQUIRED" }, resumeId: expect.any(String) });
+    const login = await f.call("meuhedet_sign_in", { resumeRequest: true });
+    expect(login._meta).toMatchObject({ resumeRequest: true,
+      resumeIntent: { tool: "meuhedet_list_profiles", args: {} },
+    });
+    const flowId = login._meta?.flowId;
+    await f.call("meuhedet_sign_in_action", { flowId, action: "saved" });
+    const done = await f.call("meuhedet_sign_in_action", { flowId, action: "otp", code: "123456" });
+    expect(done.structuredContent).toMatchObject({ state: "complete" });
+    expect(done._meta).toMatchObject({ flowId, resumeRequest: true,
+      resumeIntent: { tool: "meuhedet_list_profiles", args: {} },
+    });
+    expect((await f.profiles()).profiles).toHaveLength(2);
+    expect(f.calendarPatients).toEqual([]);
+  } finally { await f.close(); }
+});
+
+it("resumes availability for the same patient, provider and date after reauthentication", async () => {
+  const f = await fixture();
+  try {
+    const [, child] = (await f.profiles()).profiles;
+    const args = { profileRef: child.profileRef, providerId: slot.providerId, date: slot.date, appointmentType: 0, scope: "day" };
+    f.expireAtPortal();
+    const interrupted = await f.call("meuhedet_appointment_availability", args);
+    const result = interrupted.structuredContent as { resumeId: string };
+    expect(result.resumeId).toEqual(expect.any(String));
+    const login = await f.call("meuhedet_sign_in", { resumeRequest: true, resumeId: result.resumeId });
+    expect(login._meta).toMatchObject({ resumeRequest: true,
+      resumeIntent: { tool: "meuhedet_appointment_availability", args },
+    });
+  } finally { await f.close(); }
+});
+
+it("resumes booking preparation for the same patient without confirming the booking", async () => {
+  const f = await fixture();
+  try {
+    const [, child] = (await f.profiles()).profiles;
+    const args = { ...slot, profileRef: child.profileRef };
+    f.expire();
+    const interrupted = await f.call("meuhedet_prepare_appointment", args);
+    const result = interrupted.structuredContent as { resumeId: string };
+    expect(result.resumeId).toEqual(expect.any(String));
+    const login = await f.call("meuhedet_sign_in", { resumeId: result.resumeId, resumeRequest: true });
+    expect(login._meta).toMatchObject({ resumeRequest: true, resumeIntent: { tool: "meuhedet_prepare_appointment", args } });
+    const flowId = login._meta?.flowId;
+    await f.call("meuhedet_sign_in_action", { flowId, action: "saved" });
+    await f.call("meuhedet_sign_in_action", { flowId, action: "otp", code: "123456" });
+    const proposed = await f.call("meuhedet_prepare_appointment", args);
+    expect(proposed.structuredContent).toMatchObject({ confirmationMode: "card", appointmentChanged: false });
+    expect(f.wasCreated()).toBe(0);
+  } finally { await f.close(); }
+});
+
+it("refreshes the calendar after an interrupted confirmation without replaying it", async () => {
+  const f = await fixture();
+  try {
+    const [, child] = (await f.profiles()).profiles;
+    const initial = await f.call("meuhedet_prepare_appointment", { ...slot, profileRef: child.profileRef });
+    const confirmation = {
+      proposalId: (initial._meta?.appointmentCard as { proposalId: string }).proposalId,
+      approvalToken: initial._meta?.bookingCardToken,
+    };
+    f.expire();
+    const failed = await f.call("meuhedet_confirm_appointment_card", confirmation);
+    const { resumeId } = failed.structuredContent as { resumeId: string };
+    expect(resumeId).toEqual(expect.any(String));
+    const login = await f.call("meuhedet_sign_in", { resumeId, resumeRequest: true });
+    expect(login._meta).toMatchObject({ resumeRequest: true,
+      resumeIntent: { tool: "meuhedet_future_appointments", args: { profileRef: child.profileRef } },
+    });
+    expect(JSON.stringify(login._meta)).not.toContain(confirmation.approvalToken);
+    expect(f.wasCreated()).toBe(0);
+  } finally { await f.close(); }
+});
+
+it("does not choose between two different pending reads when the resume ID is omitted", async () => {
+  const f = await fixture();
+  try {
+    const [self, child] = (await f.profiles()).profiles;
+    f.expire();
+    for (const { profileRef } of [self, child]) await f.call("meuhedet_future_appointments", { profileRef });
+    const login = await f.call("meuhedet_sign_in", { resumeRequest: true });
+    expect(login._meta).toMatchObject({ resumeRequest: false, requireResumeIntent: true });
+    expect(login._meta).not.toHaveProperty("resumeIntent");
+  } finally { await f.close(); }
+});
+
+it("resolves the patient after sign-in when a read was interrupted before patient verification", async () => {
+  const f = await fixture();
+  try {
+    f.expire();
+    const interrupted = await f.call("meuhedet_future_appointments");
+    const { resumeId } = interrupted.structuredContent as { resumeId: string };
+    expect(resumeId).toEqual(expect.any(String));
+    const login = await f.call("meuhedet_sign_in", { resumeId, resumeRequest: true });
+    expect(login._meta).toMatchObject({ resumeRequest: true,
+      resumeIntent: { tool: "meuhedet_list_profiles", args: {} },
+    });
+    expect(f.calendarPatients).toEqual([]);
   } finally { await f.close(); }
 });
 

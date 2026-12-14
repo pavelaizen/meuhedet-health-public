@@ -22,7 +22,7 @@ In a host that supports MCP Apps, call `meuhedet_sign_in` to display the native 
 
 On the single-account private HTTP tunnel, set `MEUHEDET_HTTP_SIGN_IN=1` and refresh the plugin tools to enable in-chat renewal. For first-time setup in a dedicated private instance accessible only from the intended user's ChatGPT workspace, also set `MEUHEDET_HTTP_SIGN_IN_ALLOW_ENROLLMENT=1`. If the instance has no session or profile, the user enters their ID and phone in the card and confirms the SMS code. The first verified login saves the profile. Later sign-ins use that profile, and the remote card cannot replace or clear it. With enrollment disabled, an existing private profile is required. Each sign-in flow is bound to the originating ChatGPT organization, user and conversation. If session keepalive is enabled, successful renewal starts it again.
 
-A missing or expired session prompts the assistant to open the sign-in card. For an interrupted request, the **Connect and continue** button sends a follow-up after the SMS code is verified. If the chat rejects it, the card offers **Continue my request**. If the request involved a change, the assistant checks its status before preparing a fresh confirmation.
+A missing or expired session prompts the assistant to open the sign-in card. For an interrupted request, **Connect and continue** resumes after SMS verification. If the chat declines the automatic follow-up, the card offers **Continue my request**. Profile lookup, availability checks and appointment preparations can resume. If sign-in interrupted an appointment confirmation, the continuation checks the patient's calendar and any new change requires fresh confirmation.
 
 The server must be connected to an MCP Apps host before the component can render. In other hosts, use the local `login --browser` fallback.
 
@@ -38,7 +38,7 @@ Use `meuhedet_list_profiles` to resolve a named patient. The connector lists the
 
 Medical results identify the patient. Lab details require the `labRef` from that patient's lab list. Cancellation and rescheduling require the `appointmentRef` from their future appointments. These references are private to the chat and issued by the running server, so refresh the lists after a server restart. Appointment and cardless-visit proposals require an explicit `profileRef`. Confirmation shows the patient's name. A changed selection, a new login, a revoked delegation or an expired proposal requires a new card.
 
-The connector checks the logged-in owner and the selected patient against the portal. The patient's selection cookie is scoped to the operation and is excluded from the saved login session. An interrupted verified read can return a `resumeId` linked to its exact parameters and chat. Pass it to the sign-in card for continuation. After sign-in, appointment changes require a fresh proposal and confirmation.
+The connector checks the logged-in owner and the selected patient against the portal. The patient's selection cookie is scoped to the operation and is excluded from the saved login session. An interrupted read or preparation can return a `resumeId` linked to its parameters and chat. Pass it to the sign-in card with `resumeRequest=true`. If the ID is omitted, the server only resumes when there is one matching continuation in the same chat. If the patient could not be verified, the continuation starts with profile lookup.
 
 ## Hosting the cards in another chat client
 

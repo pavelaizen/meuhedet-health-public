@@ -14,7 +14,7 @@ import { calendarOffer, type CalendarReview } from "./appointment-calendar";
 const approvalSchema = z.object({ approve: z.boolean() }).strict();
 const providerId = z.string().regex(scheduledProviderIdPattern);
 const time = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/);
-interface PreparedChange<Choice> { choice: Choice; claimKey: string; review: CalendarReview; }
+interface PreparedChange<Choice> { choice: Choice; claimKey: string; bookingClaimKey?: string; review: CalendarReview; }
 interface Proposal<Prepared> {
   prepared: Prepared;
   authenticatedAt: string;
@@ -78,6 +78,8 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
 ) {
   const { name, proposals, enableExecution } = change;
   const upper = name === "appointment" ? "BOOKING" : name.toUpperCase();
+  const prepareTool = "meuhedet_prepare_" + name;
+  const executeTool = "meuhedet_execute_" + name;
   const approvalKey = name === "appointment" ? "bookingApproval" : name + "Approval";
   const now = options.now ?? Date.now;
   const card = enableExecution && (options.appointmentCards === true || name === "reschedule" && options.rescheduleCard === true)
@@ -91,14 +93,16 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
       }));
     }
   }
-  async function safe<T>(work: () => Promise<T>): Promise<T | CallToolResult> {
+  async function safe<T>(work: () => Promise<T>, continuation?: () => string | undefined): Promise<T | CallToolResult> {
     try { return await work(); }
     catch (error) {
       if (error instanceof ReauthenticationRequired) {
         proposals.clear();
         await options.expireSession?.();
-        if (options.signInInstruction)
-          return { ...output({ error: { code: error.code, instruction: options.signInInstruction } }), isError: true };
+        if (options.signInInstruction) {
+          const resumeId = continuation?.();
+          return { ...output({ error: { code: error.code, instruction: options.signInInstruction }, ...(resumeId ? { resumeId } : {}) }), isError: true };
+        }
       }
       return { ...output({ error: { code: error instanceof MeuhedetError ? error.code : upper + "_FAILED" } }), isError: true };
     }
@@ -120,9 +124,15 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
       throw new UpstreamError(upper + "_APPROVAL_SCOPE_MISMATCH");
     return proposal;
   }
+  async function rebookedCancellationClaim(prepared: Prepared): Promise<string | undefined> {
+    const { claimKey, bookingClaimKey } = prepared;
+    if (!bookingClaimKey || !await journal.hasConfirmedRebooking?.(claimKey, bookingClaimKey)) return;
+    return createHash("sha256").update(JSON.stringify(["cancel-rebooked", claimKey, bookingClaimKey])).digest("hex");
+  }
 
-  server.registerTool("meuhedet_prepare_" + name, {
-    description: change.prepareDescription + (card ? " For confirmationMode=card: " + cardInstruction : ""),
+  server.registerTool(prepareTool, {
+    description: change.prepareDescription + (card ? " For confirmationMode=card: " + cardInstruction +
+      " For other results, follow the returned instruction or report the error directly." : ""),
     inputSchema: change.schema,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     ...(card ? { _meta: cardToolMetadata(card.uri) } : {}),
@@ -145,7 +155,16 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
       return output({ review: prepared.review, executionEnabled: false, appointmentChanged: false, ...(target ? { patient: target.profile } : {}) });
     const state = await journal.status(prepared.claimKey);
     let retryClaimKey: string | undefined;
-    if (state === "existing_appointment" && name === "appointment") {
+    if (state === "cancelled" && name === "cancellation") {
+      retryClaimKey = await rebookedCancellationClaim(prepared);
+      if (!retryClaimKey) return output({
+        state: "rebooking_unverified", priorState: state, blocked: true, source: "attempt_journal", appointmentChanged: false,
+        instruction: "This visit is listed in the current calendar. The completed cancellation belongs to an earlier attempt. " +
+          "A later booking for this exact slot could not be verified. No new cancellation was sent.",
+      });
+      const retryState = await journal.status(retryClaimKey);
+      if (retryState) return priorAttempt(retryState, "blocked");
+    } else if (state === "existing_appointment" && name === "appointment") {
       const key = createHash("sha256").update("booking-conflict-retry:" + prepared.claimKey).digest("hex");
       const retryState = await journal.status(key);
       if (retryState) return priorAttempt(retryState, "blocked");
@@ -159,16 +178,20 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
     }
     const proposalId = randomUUID();
     const expiresAt = now() + 300_000;
-    const cardToken = card && !supportsForm(server) ? randomBytes(32).toString("base64url") : undefined;
+    const form = supportsForm(server);
+    const cardToken = card && !form ? randomBytes(32).toString("base64url") : undefined;
     proposals.set(proposalId, { prepared, authenticatedAt: session.authenticatedAt, expiresAt, scope: scope!, cardToken, language, retryClaimKey, target });
     const details = { proposalId, review: prepared.review, ...(target ? { patientName: target.profile.name } : {}), expiresAt: new Date(expiresAt).toISOString() };
     if (card && cardToken) return {
       ...output({ confirmationMode: "card", appointmentChanged: false, instruction: cardInstruction, ...(target ? { patient: target.profile } : {}) }),
-      _meta: { appointmentCard: { ...details, language, ...(retryClaimKey ? { retryConflict: true } : {}),
+      _meta: { appointmentCard: { ...details, language, ...(name === "appointment" && retryClaimKey ? { retryConflict: true } : {}),
         calendar: calendarOffer(prepared.review, proposalId, now(), language, target?.profile.name) }, [card.tokenKey]: cardToken },
     };
-    return output({ ...details, appointmentChanged: false });
-  })));
+    return output({ ...details, appointmentChanged: false, ...(form ? {
+      confirmationMode: "form", ...(language ? { language } : {}),
+      instruction: `Call ${executeTool} with this proposalId to open the chat's confirmation form. The appointment changes only after the user approves it.`,
+    } : {}) });
+  }), () => options.rememberResume(ctx, input.profileRef, { tool: prepareTool, args: { ...input } })));
 
   if (!enableExecution) return;
   async function replaceApproved(proposal: Proposal<Prepared>, client: ChangeClient<Choice, Prepared>, signal: AbortSignal) {
@@ -205,8 +228,14 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
       await options.store.save(await client.exportSession());
       if (signal.aborted) throw new UpstreamError(name === "cancellation" ? "CANCELLATION_ABORTED" : "RESCHEDULE_CANCELLED");
       if (now() >= proposal.expiresAt) throw new UpstreamError(upper + "_PROPOSAL_EXPIRED");
-      if (proposal.retryClaimKey && await journal.status(fresh.claimKey) !== "existing_appointment")
-        throw new UpstreamError("BOOKING_CONFLICT_RETRY_UNAVAILABLE");
+      if (proposal.retryClaimKey) {
+        if (name === "cancellation") {
+          if (proposal.retryClaimKey !== await rebookedCancellationClaim(fresh))
+            throw new UpstreamError("CANCELLATION_PROPOSAL_CHANGED");
+        } else if (await journal.status(fresh.claimKey) !== "existing_appointment") {
+          throw new UpstreamError("BOOKING_CONFLICT_RETRY_UNAVAILABLE");
+        }
+      }
       const claimKey = proposal.retryClaimKey ?? fresh.claimKey;
       if (!await journal.claim(claimKey)) return priorAttempt(await journal.status(claimKey), "replayBlocked");
       let outcome: Outcome = "outcome_uncertain";
@@ -215,19 +244,21 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
         outcome = typeof result === "object" ? result.state : result;
         await options.store.save(await client.exportSession());
         await journal.settle(claimKey, outcome);
-        if (typeof result === "object" && proposal.cardToken && client.submitReplacement && !signal.aborted &&
+        if (typeof result === "object" && (proposal.cardToken || supportsForm(server)) && client.submitReplacement && !signal.aborted &&
             proposals.size < 50 && !await journal.status(result.replacement.claimKey)) {
           const proposalId = randomUUID();
-          const cardToken = randomBytes(32).toString("base64url");
+          const cardToken = proposal.cardToken ? randomBytes(32).toString("base64url") : undefined;
           const expiresAt = now() + 300_000;
-          proposals.set(proposalId, { ...proposal, cardToken, expiresAt, replacement: result.replacement });
+          proposals.set(proposalId, { ...proposal, cardToken, expiresAt, confirmation: undefined, replacement: result.replacement });
+          const details = { proposalId, expiresAt: new Date(expiresAt).toISOString(), review: result.replacement.review,
+            ...(proposal.target ? { patientName: proposal.target.profile.name } : {}) };
+          const status = { state: outcome, replacementAvailable: true, appointmentChanged: false,
+            ...(proposal.target ? { patient: proposal.target.profile } : {}) };
+          if (!cardToken) return output({ ...status, ...details, confirmationMode: "form",
+            instruction: `Meuhedet offered to replace the existing visit. Call ${executeTool} with this proposalId to show both visits in a separate confirmation form.` });
           return {
-            ...output({ state: outcome, replacementAvailable: true, appointmentChanged: false,
-              instruction: "Meuhedet offered to replace the existing appointment. Wait for separate approval in the private card.",
-              ...(proposal.target ? { patient: proposal.target.profile } : {}) }),
-            _meta: { replacementCard: { proposalId, approvalToken: cardToken, language: proposal.language,
-              expiresAt: new Date(expiresAt).toISOString(), review: result.replacement.review,
-              ...(proposal.target ? { patientName: proposal.target.profile.name } : {}),
+            ...output({ ...status, instruction: "Meuhedet offered to replace the existing appointment. Wait for separate approval in the private card." }),
+            _meta: { replacementCard: { ...details, approvalToken: cardToken, language: proposal.language,
               calendar: calendarOffer(result.replacement.review, proposalId, now(), proposal.language, proposal.target?.profile.name) } },
           };
         }
@@ -242,9 +273,14 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
       });
     });
   }
+  function submitWithRecovery(proposal: Proposal<Prepared>, ctx: ServerContext) {
+    // Reconcile the calendar after reauthentication. The approved write must not be replayed.
+    return safe(() => submitApproved(proposal, ctx), () => options.rememberResume(ctx, proposal.target?.profile.profileRef,
+      { tool: "meuhedet_future_appointments", args: {} }));
+  }
 
   const writeAnnotations = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true };
-  server.registerTool("meuhedet_execute_" + name, {
+  server.registerTool(executeTool, {
     description: change.executeDescription,
     inputSchema: z.object({ proposalId: z.uuid() }).strict(),
     annotations: writeAnnotations,
@@ -257,10 +293,16 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
     if (inputResponse(responses, approvalKey).kind === "missing") {
       const nonce = randomUUID();
       proposal.confirmation = nonce;
+      const replacement = proposal.replacement?.review;
+      const message = replacement ? [
+        "Заменить существующий приём в Meuhedet? Время указано по Израилю.",
+        `Текущий приём: ${replacement.oldDoctor}, ${replacement.oldClinic}, ${replacement.currentTime}`,
+        `Новый приём: ${replacement.doctor}, ${replacement.clinic}, ${replacement.fromTime} – ${replacement.toTime}`,
+      ].join("\n") : change.message(proposal.prepared);
       return inputRequired({
         requestState: await options.mintApproval(proposalId, nonce, ctx),
-        inputRequests: { [approvalKey]: inputRequired.elicit({ mode: "form", message: [proposal.target && "Пациент: " + proposal.target.profile.name, change.message(proposal.prepared)].filter(Boolean).join("\n"),
-          requestedSchema: { type: "object", properties: { approve: { type: "boolean", title: change.approvalLabel } }, required: ["approve"] },
+        inputRequests: { [approvalKey]: inputRequired.elicit({ mode: "form", message: [proposal.target && "Пациент: " + proposal.target.profile.name, message].filter(Boolean).join("\n"),
+          requestedSchema: { type: "object", properties: { approve: { type: "boolean", title: replacement ? "Подтверждаю замену" : change.approvalLabel } }, required: ["approve"] },
         }) },
       });
     }
@@ -270,7 +312,7 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
     proposals.delete(proposalId);
     if (acceptedContent(responses, approvalKey, approvalSchema)?.approve !== true)
       return output({ state: "not_approved", appointmentChanged: false });
-    return submitApproved(proposal, ctx);
+    return submitWithRecovery(proposal, ctx);
   }));
   if (card) {
     server.registerTool(card.tool, {
@@ -282,7 +324,7 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
       if (!proposal.cardToken || proposal.cardToken !== approvalToken)
         throw new UpstreamError(upper + "_APPROVAL_INVALID");
       proposals.delete(proposalId);
-      return submitApproved(proposal, ctx);
+      return submitWithRecovery(proposal, ctx);
     }));
   }
 }

@@ -1,4 +1,4 @@
-import { appointmentActions, appointmentCopy, replacementCopy } from "./appointment-copy";
+import { appointmentActions, appointmentCopy, appointmentPreparationCopy, replacementCopy } from "./appointment-copy";
 import { cardLanguage, cardStyles } from "./presentation";
 
 export type AppointmentAction = keyof typeof appointmentActions;
@@ -19,6 +19,10 @@ export function renderAppointmentCard(action: AppointmentAction, hostScript: str
   #confirm, #calendar { margin-block-start: 12px; }
   #calendar-copy { width: 100%; margin-block-start: 8px; }
 </style>
+<div id="appointment">
+<section id="preparation" lang="ru">
+  <p id="preparation-status" role="status" aria-live="polite">${appointmentPreparationCopy.ru.waiting}</p>
+</section>
 <section id="card" lang="ru" aria-labelledby="title" hidden>
   <h2 id="title">${labels.ru.title}</h2>
   <p id="patient" dir="auto" hidden></p>
@@ -40,12 +44,16 @@ export function renderAppointmentCard(action: AppointmentAction, hostScript: str
     <textarea id="calendar-copy" aria-label="Запрос для чата" rows="4" readonly hidden></textarea>
   </div>
 </section>
+</div>
 <script>
   const card = document.getElementById("card");
+  const preparation = document.getElementById("preparation");
+  const preparationStatus = document.getElementById("preparation-status");
   const confirmButton = document.getElementById("confirm");
   const statusText = document.getElementById("status");
   const labelsByLanguage = ${JSON.stringify(labels)};
   const copy = ${JSON.stringify(appointmentCopy)};
+  const preparationCopy = ${JSON.stringify(appointmentPreparationCopy)};
   const initialOutcome = ${JSON.stringify(outcome)};
   const replacementLabels = ${JSON.stringify(replacementCopy)};
   let outcome = initialOutcome, replacement = false;
@@ -78,7 +86,16 @@ export function renderAppointmentCard(action: AppointmentAction, hostScript: str
       statusText.textContent = text.stillBooked;
     } else if (state === "patient_changed") {
       statusText.textContent = text.patientChanged;
+    } else if (state === "sign_in_required") {
+      statusText.textContent = preparationCopy[card.lang].signIn;
     } else statusText.textContent = state === "expired" ? text.expired : text.uncertain;
+  }
+
+  let hasReview = false;
+  function showPreparationStatus(status, requestedLanguage) {
+    if (hasReview) return;
+    const language = selectCardLanguage(preparation, requestedLanguage, "ru");
+    preparationStatus.textContent = preparationCopy[language][status];
   }
 
   function render(details) {
@@ -135,6 +152,8 @@ export function renderAppointmentCard(action: AppointmentAction, hostScript: str
     }
     document.getElementById("referral").hidden = !review.referralRequiredForFirstVisit;
     document.getElementById("clinicNotice").hidden = !review.preferClinicForMoles;
+    hasReview = true;
+    preparation.hidden = true;
     card.hidden = false;
     if (saved && saved.proposalId === details.proposalId && saved.state && saved.state !== "replacement_available") {
       showOutcome(saved.state);
@@ -161,6 +180,7 @@ export function renderAppointmentCard(action: AppointmentAction, hostScript: str
 
   const host = connectAppointmentCard({
     render,
+    showPreparationStatus,
     teardown() {
       calendarOffer = undefined;
       calendarPanel.hidden = true;
@@ -187,7 +207,7 @@ export function renderAppointmentCard(action: AppointmentAction, hostScript: str
     confirmButton.disabled = true;
     statusText.textContent = labels.busy;
     saveOutcome(args.proposalId, "attempting");
-    let state = "outcome_uncertain";
+    let state = "outcome_uncertain", resumeId;
     try {
       const data = await host.confirm(args);
       if (!replacement && data?.state === "existing_appointment" && data.replacementCard?.review?.oldDoctor) {
@@ -200,6 +220,10 @@ export function renderAppointmentCard(action: AppointmentAction, hostScript: str
         return;
       }
       if (data?.state === outcome || data?.state === "old_appointment_observed") state = data.state;
+      else if (data?.error?.code === "REAUTHENTICATION_REQUIRED") {
+        state = "sign_in_required";
+        resumeId = data.resumeId;
+      }
       else if (["PATIENT_CONTEXT_CHANGED", "PATIENT_PROFILE_UNAVAILABLE", "ACCOUNT_CONTEXT_MISMATCH"].includes(data?.error?.code))
         state = "patient_changed";
       else if (["RESCHEDULE_PROPOSAL_EXPIRED", "CANCELLATION_PROPOSAL_EXPIRED", "BOOKING_PROPOSAL_EXPIRED"].includes(data?.error?.code))
@@ -209,7 +233,7 @@ export function renderAppointmentCard(action: AppointmentAction, hostScript: str
     }
     showOutcome(state);
     saveOutcome(args.proposalId, state);
-    void host.reportOutcome(state, statusText.textContent).catch(() => {});
+    void host.reportOutcome(state, statusText.textContent, resumeId).catch(() => {});
   });
 
   chatButton.addEventListener("click", async event => {
@@ -235,12 +259,9 @@ export function renderAppointmentCard(action: AppointmentAction, hostScript: str
     finally { fileButton.disabled = false; }
   });
 
-  host.start(card, canDownload => {
+  host.start(document.getElementById("appointment"), canDownload => {
     downloadable = canDownload;
     fileButton.hidden = calendarPanel.hidden || !(downloadable && calendarOffer?.file);
-  }).catch(() => {
-    card.hidden = false;
-    statusText.textContent = text.unavailable;
-  });
+  }).catch(() => showPreparationStatus("disconnected"));
 </script>`;
 }

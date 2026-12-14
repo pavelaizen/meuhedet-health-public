@@ -43,7 +43,6 @@ export const appointmentCopy = {
     copyInstead: "You can copy the request and send it in the chat.",
     downloaded: "Open the file and save the event to your calendar.",
     downloadFailed: "The download failed. Ask ChatGPT to add it to your calendar.",
-    unavailable: "Couldn't connect this card to the chat.",
   },
   ru: {
     patient: "Пациент",
@@ -62,7 +61,6 @@ export const appointmentCopy = {
     copyInstead: "Можно скопировать запрос и отправить его в чат.",
     downloaded: "Откройте файл и сохраните событие в своём календаре.",
     downloadFailed: "Скачивание не удалось. Запросите добавление через чат.",
-    unavailable: "Не удалось подключить карточку к чату.",
   },
   he: {
     patient: "מטופל/ת",
@@ -81,7 +79,42 @@ export const appointmentCopy = {
     copyInstead: "אפשר להעתיק את הבקשה ולשלוח אותה בשיחה.",
     downloaded: "יש לפתוח את הקובץ ולשמור את האירוע ביומן.",
     downloadFailed: "ההורדה לא הצליחה. אפשר לבקש מ-ChatGPT להוסיף ליומן.",
-    unavailable: "לא ניתן לחבר את הכרטיס לשיחה.",
+  },
+};
+
+export const appointmentPreparationCopy = {
+  en: {
+    waiting: "Waiting for confirmation details from the chat…",
+    missing: "The card did not receive the confirmation details. Request a new proposal in the chat.",
+    form: "This appointment uses the confirmation form in the chat.",
+    slotUnavailable: "This time is no longer available. Check for another slot.",
+    alreadyBooked: "You already have an appointment with this provider. Ask to reschedule it.",
+    signIn: "Sign in to Meuhedet in the chat to continue.",
+    blocked: "Confirmation is unavailable. Check your appointments in Meuhedet before trying again.",
+    failed: "The appointment change could not be prepared. Check the result in the chat.",
+    disconnected: "Couldn't connect this card to the chat.",
+  },
+  ru: {
+    waiting: "Ожидаем данные для подтверждения от чата…",
+    missing: "Карточка не получила данные для подтверждения. Запросите новое предложение в чате.",
+    form: "Форма подтверждения открывается в чате.",
+    slotUnavailable: "Это время больше недоступно. Проверьте другие свободные окна.",
+    alreadyBooked: "У вас уже есть запись к этому специалисту. Запросите её перенос.",
+    signIn: "Чтобы продолжить, войдите в Meuhedet через чат.",
+    blocked: "Подтверждение недоступно. Проверьте свои записи в Meuhedet перед повторной попыткой.",
+    failed: "Не удалось подготовить изменение записи. Проверьте результат в чате.",
+    disconnected: "Не удалось подключить карточку к чату.",
+  },
+  he: {
+    waiting: "ממתינים לפרטי האישור מהצ׳אט…",
+    missing: "פרטי האישור לא הגיעו לכרטיס. יש לבקש הצעה חדשה בצ׳אט.",
+    form: "יש להשתמש בטופס האישור בצ׳אט.",
+    slotUnavailable: "המועד כבר אינו זמין. אפשר לבדוק מועדים אחרים.",
+    alreadyBooked: "כבר יש לך תור אצל נותן השירות הזה. אפשר לבקש לשנות את מועד התור.",
+    signIn: "כדי להמשיך, יש להתחבר למאוחדת דרך הצ׳אט.",
+    blocked: "לא ניתן להציג אישור. יש לבדוק את התורים במאוחדת לפני ניסיון נוסף.",
+    failed: "לא ניתן להכין את שינוי התור. יש לבדוק את התוצאה בצ׳אט.",
+    disconnected: "לא ניתן לחבר את הכרטיס לצ׳אט.",
   },
 };
 

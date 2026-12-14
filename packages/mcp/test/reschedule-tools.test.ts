@@ -1,11 +1,14 @@
 import { Client, InMemoryTransport, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { expect, it, vi } from "vitest";
 import { runInNewContext } from "node:vm";
+import { mkdtemp, rm, utimes } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createMeuhedetMcpServer } from "../src/tools";
 import { createMeuhedetHttpMcp } from "../src/http";
 import { calendarOffer } from "../src/appointment-calendar";
 import { appointmentCard } from "../src/appointment-card";
-import type { BookingJournal, BookingState } from "../src/booking-journal";
+import { FileBookingJournal, type BookingJournal, type BookingState } from "../src/booking-journal";
 import type { BookingResult, MeuhedetSession, PreparedBooking, PreparedCancellation, PreparedReplacement, PreparedReschedule } from "@meuhedet/core";
 
 const choice = { providerId: "2_demo", currentTime: "2027-06-14T11:15:00+03:00", newTime: "2027-03-15T08:45:00+02:00" };
@@ -22,8 +25,9 @@ const prepared = {
   },
 } satisfies PreparedReschedule;
 const cancelChoice = { providerId: choice.providerId, currentTime: choice.currentTime };
+const rebookedBookingKey = "c".repeat(64);
 const preparedCancellation: PreparedCancellation = {
-  choice: cancelChoice, claimKey: prepared.claimKey,
+  choice: cancelChoice, claimKey: prepared.claimKey, bookingClaimKey: rebookedBookingKey,
   review: { ...cancelChoice, doctor: prepared.review.doctor, clinic: prepared.review.clinic },
   body: { Deleted: { ...prepared.body.Old, Platform: null, Email: null, Phone: null } },
 };
@@ -39,10 +43,10 @@ const preparedReplacement: PreparedReplacement = {
   review: { ...preparedBooking.review, currentTime: choice.currentTime, oldDoctor: "Original doctor", oldClinic: "Original clinic" },
 };
 
-async function fixture(form: boolean, previewOnly = false, useHttp = false, cancelEnabled = false, bookingEnabled = false, rescheduleCard = false) {
+async function fixture(form: boolean, previewOnly = false, useHttp = false, cancelEnabled = false, bookingEnabled = false, rescheduleCard = false, journalOverride?: BookingJournal) {
   let time = Date.parse("2026-12-07T00:00:00Z");
   const states = new Map<string, BookingState>();
-  const journal: BookingJournal = {
+  const journal: BookingJournal = journalOverride ?? {
     claim: async key => { if (states.has(key)) return false; states.set(key, "attempting"); return true; },
     settle: async (key, state) => { states.set(key, state); },
     status: async key => states.get(key) ?? null,
@@ -123,6 +127,10 @@ it("requests a same-chat confirmation before creating a booking and verifies onl
     expect(tools.find(t => t.name === "meuhedet_execute_appointment")?.annotations?.readOnlyHint).toBe(false);
     const declined = await prepare();
     expect(declined.review).toMatchObject({ ...bookingChoice, specialization: "Dermatology" });
+    expect(declined).toMatchObject({
+      confirmationMode: "form",
+      instruction: expect.stringContaining("meuhedet_execute_appointment"),
+    });
     f.setChatSession("unrelated-conversation");
     expect((await book(declined.proposalId)).structuredContent).toMatchObject({ error: { code: "BOOKING_APPROVAL_SCOPE_MISMATCH" } });
     f.setChatSession("demo-conversation");
@@ -163,6 +171,46 @@ it("requires a separate HTTP approval for cancellation and never uses a transfer
     expect(f.operations.submitReschedule).not.toHaveBeenCalled();
     expect(JSON.stringify(f.approval.mock.calls)).toContain("Отменить приём");
   } finally { await f.close(); }
+});
+
+it.each([
+  { prior: "cancelled", bookedAt: 3000, canCancel: true },
+  { prior: "cancelled", bookedAt: 1000, canCancel: false },
+  { prior: "outcome_uncertain", bookedAt: 3000, canCancel: false },
+] as const)("uses only a later verified booking after a confirmed cancellation: $prior at $bookedAt", async ({ prior, bookedAt, canCancel }) => {
+  const directory = await mkdtemp(join(tmpdir(), "meuhedet-rebooking-"));
+  const journal = new FileBookingJournal(directory);
+  const bookingClaimKey = rebookedBookingKey;
+  const cancellationClaimKey = preparedCancellation.claimKey;
+  const f = await fixture(true, false, true, true, false, false, journal);
+  const prepare = async () => (await f.call("meuhedet_prepare_cancellation", cancelChoice)).structuredContent as Record<string, unknown>;
+  try {
+    await journal.claim(cancellationClaimKey);
+    await journal.settle(cancellationClaimKey, prior);
+    await utimes(join(directory, cancellationClaimKey + ".json"), 2000, 2000);
+    await journal.claim(bookingClaimKey);
+    await journal.settle(bookingClaimKey, "booked");
+    await utimes(join(directory, bookingClaimKey + ".json"), bookedAt, bookedAt);
+    const proposal = await prepare();
+    expect(f.cancellation.submitCancellation).not.toHaveBeenCalled();
+    if (!canCancel) {
+      expect(proposal).toMatchObject({ blocked: true });
+      expect(proposal).not.toHaveProperty("proposalId");
+      return;
+    }
+    expect(proposal.proposalId).toEqual(expect.any(String));
+    const competingProposal = await prepare();
+    expect((await f.call("meuhedet_execute_cancellation", { proposalId: proposal.proposalId })).structuredContent)
+      .toMatchObject({ state: "cancelled" });
+    expect((await f.call("meuhedet_execute_cancellation", { proposalId: competingProposal.proposalId })).structuredContent)
+      .toMatchObject({ replayBlocked: true });
+    expect(f.cancellation.submitCancellation).toHaveBeenCalledTimes(1);
+    expect(await journal.status(cancellationClaimKey)).toBe("cancelled");
+    expect(await prepare()).toMatchObject({ blocked: true });
+  } finally {
+    await f.close();
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 it("shares a transfer across modern HTTP rounds and rejects it in a different chat", async () => {
@@ -221,6 +269,7 @@ it.each([
   ["reschedule", prepared.review, "rescheduleCardToken", "rescheduled", "ChatGPT"],
   ["cancellation", preparedCancellation.review, "cancellationCardToken", "cancelled", "ChatGPT"],
   ["appointment", preparedBooking.review, "bookingCardToken", "outcome_uncertain", "ChatGPT"],
+  ["appointment", preparedBooking.review, "bookingCardToken", "sign_in_required", "ChatGPT"],
 ] as const)("offers a separate calendar action for %s only after %s is confirmed (%s, %s, %s)", async (action, review, tokenKey, outcome, host) => {
   const origin = host === "ChatGPT" ? "https://chatgpt.com" : "https://host.example";
   const calendar = calendarOffer(review, "demo", Date.now());
@@ -247,7 +296,11 @@ it.each([
       calls.push(message);
       if (!message.id) return;
       const result = message.method === "ui/initialize" ? { hostCapabilities: { downloadFile: {} } } :
-        message.method === "ui/message" ? { isError: rejectMessage } : { structuredContent: { state: outcome } };
+        message.method === "ui/message" ? { isError: rejectMessage } : {
+          structuredContent: outcome === "sign_in_required"
+            ? { error: { code: "REAUTHENTICATION_REQUIRED" }, resumeId: "calendar-continuation" }
+            : { state: outcome },
+        };
       queueMicrotask(() => receive({ source: parent, origin,
         data: { jsonrpc: "2.0", id: message.id, result } }));
     } };
@@ -274,9 +327,14 @@ it.each([
     return;
   }
   expect(widgetState).toEqual({ privateContent: { proposalId: "demo", state: outcome } });
+  if (outcome === "sign_in_required") {
+    expect(calls.find(call => call.method === "ui/update-model-context")?.params)
+      .toMatchObject({ structuredContent: { meuhedetConfirmationOutcome: outcome, resumeId: "calendar-continuation" } });
+    expect(card.get("status").textContent).toContain("войдите в Meuhedet");
+  }
   const restored = open(true);
   expect(restored.get("confirm")).toMatchObject({ hidden: true, disabled: true });
-  const confirmed = outcome !== "outcome_uncertain";
+  const confirmed = outcome !== "outcome_uncertain" && outcome !== "sign_in_required";
   expect(restored.get("calendar").hidden).toBe(!confirmed);
   expect(calls.filter(c => c.method === "ui/message" || c.method === "ui/download-file")).toHaveLength(0);
   await restored.click("calendar-chat");
@@ -296,6 +354,65 @@ it.each([
     expect(calls.filter(c => c.method === "ui/message")).toHaveLength(0);
   }
   expect(calls.filter(c => c.method === "tools/call")).toHaveLength(1);
+});
+
+function mountPreparationCard(toolOutput?: Record<string, unknown>) {
+  const elements = new Map<string, { hidden: boolean; disabled: boolean; textContent: string; addEventListener(): void }>();
+  const getElementById = (id: string) => {
+    if (!elements.has(id)) elements.set(id, { hidden: ["card", "calendar", "calendar-file", "calendar-copy"].includes(id),
+      disabled: id === "confirm", textContent: "", addEventListener() {} });
+    return elements.get(id)!;
+  };
+  let receive: (event: object) => void = () => {};
+  const origin = "https://chatgpt.com";
+  const parent = { postMessage(message: { method: string; id?: number }) {
+    if (message.method === "ui/initialize") queueMicrotask(() => receive({
+      source: parent, origin, data: { jsonrpc: "2.0", id: message.id, result: {} },
+    }));
+  } };
+  runInNewContext(appointmentCard("appointment").markup.match(/<script>([\s\S]*)<\/script>/)![1], {
+    window: { parent, openai: { toolOutput },
+      addEventListener: (_: string, callback: typeof receive) => { receive = callback; } },
+    document: { getElementById }, ResizeObserver: class { observe() {} }, setTimeout, clearTimeout,
+  });
+  return { get: getElementById, result: (params: object) => receive({ source: parent, origin,
+    data: { jsonrpc: "2.0", method: "ui/notifications/tool-result", params } }) };
+}
+
+it("shows where to confirm a form proposal when ChatGPT only provides toolOutput", async () => {
+  const card = mountPreparationCard({ confirmationMode: "form", appointmentChanged: false });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(card.get("preparation").hidden).toBe(false);
+  expect(card.get("preparation-status").textContent).toMatch(/форм[ау] подтверждения/i);
+  expect(card.get("card").hidden).toBe(true);
+  expect(card.get("confirm").disabled).toBe(true);
+});
+
+it("shows a rejected preparation without a confirmation button", () => {
+  const card = mountPreparationCard();
+  card.result({ isError: true, structuredContent: { error: { code: "APPOINTMENT_SLOT_UNAVAILABLE" } } });
+  expect(card.get("preparation-status").textContent).toMatch(/время больше недоступно/i);
+  expect(card.get("card").hidden).toBe(true);
+  expect(card.get("confirm").disabled).toBe(true);
+});
+
+it("shows missing confirmation data and accepts a later complete private result", async () => {
+  vi.useFakeTimers();
+  try {
+    const card = mountPreparationCard();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(card.get("preparation-status").textContent).toMatch(/данные для подтверждения/i);
+    expect(card.get("confirm").disabled).toBe(true);
+    card.result({
+      structuredContent: { confirmationMode: "card" },
+      _meta: { bookingCardToken: "private-fixture-token", appointmentCard: {
+        proposalId: "fixture", expiresAt: new Date(Date.now() + 60_000).toISOString(), review: preparedBooking.review,
+      } },
+    });
+    expect(card.get("preparation").hidden).toBe(true);
+    expect(card.get("card").hidden).toBe(false);
+    expect(card.get("confirm").disabled).toBe(false);
+  } finally { vi.useRealTimers(); }
 });
 
 it("exports an importable private booking with byte-folded text and offset-aware UTC times", () => {
@@ -417,6 +534,32 @@ it("offers the replacement privately and binds its second approval to the same c
     expect((await confirm(args)).isError).toBe(true);
     expect(f.booking.submitBooking).toHaveBeenCalledOnce();
     expect(f.booking.submitReplacement).toHaveBeenCalledOnce();
+    expect(f.cancellation.submitCancellation).not.toHaveBeenCalled();
+  } finally { await f.close(); }
+});
+
+it.each([true, false])("offers a separate form to replace an existing visit (approve=%s)", async approve => {
+  const f = await fixture(true, false, true, true, true, true);
+  f.booking.submitBooking.mockResolvedValueOnce({ state: "existing_appointment", replacement: preparedReplacement });
+  const execute = (proposalId: unknown) => f.call("meuhedet_execute_appointment", { proposalId });
+  try {
+    const booking = (await f.call("meuhedet_prepare_appointment", bookingChoice)).structuredContent as { proposalId: string };
+    const replacement = (await execute(booking.proposalId)).structuredContent as { proposalId: string };
+    expect(replacement).toMatchObject({ state: "existing_appointment", confirmationMode: "form",
+      replacementAvailable: true, appointmentChanged: false,
+      review: { oldDoctor: "Original doctor", doctor: "Demo doctor", currentTime: choice.currentTime, fromTime: bookingChoice.fromTime },
+    });
+    expect(replacement.proposalId).not.toBe(booking.proposalId);
+    expect(f.booking.submitReplacement).not.toHaveBeenCalled();
+    f.approval.mockImplementationOnce(async () => ({ action: "accept" as const, content: { approve } }));
+    const outcome = await execute(replacement.proposalId);
+    expect(outcome.structuredContent).toMatchObject({ state: approve ? "rescheduled" : "not_approved" });
+    const form = JSON.stringify(f.approval.mock.calls.at(-1));
+    for (const detail of ["Original doctor", "Demo doctor", choice.currentTime, bookingChoice.fromTime])
+      expect(form).toContain(detail);
+    expect((await execute(replacement.proposalId)).isError).toBe(true);
+    expect(f.booking.submitBooking).toHaveBeenCalledTimes(1);
+    expect(f.booking.submitReplacement).toHaveBeenCalledTimes(approve ? 1 : 0);
     expect(f.cancellation.submitCancellation).not.toHaveBeenCalled();
   } finally { await f.close(); }
 });

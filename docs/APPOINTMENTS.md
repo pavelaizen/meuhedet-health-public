@@ -35,7 +35,7 @@ The adapter reads the logged-in member's full calendar from `AppointmentApi/Visi
 
 After approval the server claims the old appointment in the private attempt journal. It sends the old and new details in one `POST /api/appointment/update`. The result is `rescheduled` only when a subsequent calendar read sees the exact new visit and the old visit is absent. If the old visit is still present, the result reports that observation. A timeout, inconsistent calendar, or unverifiable result blocks automatic retry.
 
-To switch doctors, first prepare and confirm the new booking. If Meuhedet offers to replace a conflicting visit and the private instance allows booking and rescheduling, the booking card shows both doctors and times. A second confirmation sends one update with both visits. The server reports success after the calendar shows the new visit and the original is absent. If the new visit is booked independently, offer a separate confirmation to cancel the old visit only after verifying the new booking in the calendar.
+To switch doctors, first prepare and confirm the new booking. If Meuhedet offers to replace a conflicting visit and the private instance allows booking and rescheduling, a separate card or form shows both doctors and times. A second confirmation sends one update with both visits. The server reports success after the calendar shows the new visit and the original is absent. If the new visit is booked independently, offer a separate confirmation to cancel the old visit only after verifying the new booking in the calendar.
 
 The ChatGPT Dot connection over the Secure MCP Tunnel's stdio route did not advertise form elicitation. The private HTTP route negotiates MCP 2026-07-28 and supports the in-chat form. An isolated Dot test exercised its initial action approval, the MCP form response, and the verified synthetic move.
 
@@ -47,11 +47,15 @@ With [family profiles](MCP.md#family-profiles-on-the-private-tunnel) enabled, pr
 
 For card confirmations, the proposal details are sent to the card. The card displays the verified result after the operation and retains its last displayed status in ChatGPT where widget state is supported. The message below the card points to its current status. The calendar remains the source of truth for current appointments.
 
+When the host supports a confirmation form, the preparation result tells the assistant to open it in the chat. If the card receives a rejected or incomplete preparation, it displays the status without a confirmation button.
+
 ## Cancel an existing visit
 
 `meuhedet_prepare_cancellation` checks one in-person doctor or laboratory visit by `providerId` and exact `currentTime` in Israel time. It requires the Cancel action in the member's full calendar and the ordinary cancellation wizard. The observed informational clinic-visit recommendation for dermatology does not block cancellation of an in-person visit. The in-chat confirmation shows the provider, clinic and exact time.
 
 After approval, the server rechecks the same visit, then submits one `POST /api/appointment/delete`. Cancellation and transfer share the attempt claim for the old visit. The operation reports `cancelled` only when the authenticated calendar no longer shows the exact visit. An uncertain write or a remaining visit blocks automatic retry. Outside providers, passed appointments and unsupported wizard steps stop before the cancellation request.
+
+If the journal confirms a cancellation followed by a verified new booking through this connector for the same slot, the server can prepare a fresh cancellation for the new booking. The user confirms again, and the journal allows one attempt for that rebooking.
 
 ## Create a visit from the ChatGPT plugin
 

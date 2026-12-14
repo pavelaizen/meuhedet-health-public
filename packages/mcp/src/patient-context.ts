@@ -65,15 +65,30 @@ export function createPatientContext(
   return {
     recordRef,
     remember(scope: string | undefined, ref: string | undefined, intent: PatientReadIntent | undefined) {
-      if (!scope || !ref || !intent) return undefined;
+      if (!scope || !intent) return undefined;
       const time = now();
       for (const [id, request] of interrupted) if (request.expiresAt <= time) interrupted.delete(id);
+      // Without a verified reference, resume profile lookup rather than choosing a patient.
+      const continuation = ref
+        ? { tool: intent.tool, args: { ...intent.args, profileRef: ref } }
+        : { tool: "meuhedet_list_profiles", args: {} };
+      for (const [id, request] of interrupted) {
+        if (request.scope === scope && JSON.stringify(request.intent) === JSON.stringify(continuation)) {
+          request.expiresAt = time + 600_000;
+          return id;
+        }
+      }
       if (interrupted.size >= 50) return undefined;
       const id = randomUUID();
-      interrupted.set(id, { scope, intent: { tool: intent.tool, args: { ...intent.args, profileRef: ref } }, expiresAt: time + 600_000 });
+      interrupted.set(id, { scope, intent: continuation, expiresAt: time + 600_000 });
       return id;
     },
-    resume(scope: string, id: string) {
+    resume(scope: string, id?: string) {
+      if (!id) {
+        const matches = [...interrupted].filter(([, request]) => request.scope === scope && request.expiresAt > now());
+        if (matches.length !== 1) return undefined;
+        id = matches[0][0];
+      }
       const request = interrupted.get(id);
       if (request?.scope !== scope || request.expiresAt <= now()) return undefined;
       interrupted.delete(id);

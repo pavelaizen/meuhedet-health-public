@@ -8,8 +8,8 @@ import * as z from "zod/v4";
 import type { PatientReadIntent } from "./patient-context";
 import { signInComponent } from "./sign-in-component";
 
-const RESOURCE = "ui://meuhedet/sign-in-v5.html";
-const PREVIOUS_RESOURCES = ["ui://meuhedet/sign-in-v4.html", "ui://meuhedet/sign-in-v3.html", "ui://meuhedet/sign-in-v2.html"];
+const RESOURCE = "ui://meuhedet/sign-in-v6.html";
+const PREVIOUS_RESOURCES = ["ui://meuhedet/sign-in-v5.html", "ui://meuhedet/sign-in-v4.html", "ui://meuhedet/sign-in-v3.html", "ui://meuhedet/sign-in-v2.html"];
 const LIFETIME_MS = 10 * 60_000;
 const loginDetails = z.object({ username: z.string().regex(/^\d{5,9}$/), mobilePhoneNumber: z.string().regex(/^05\d{8}$/) }).strict();
 const resumeIdInput = z.uuid().optional();
@@ -44,7 +44,7 @@ export function createSignInRuntime(options: {
   createAuth?: () => SignInAuth;
   now?: () => number;
   savedProfileOnly?: boolean;
-  resolveResume?: (scope: string, id: string) => PatientReadIntent | undefined;
+  resolveResume?: (scope: string, id?: string) => PatientReadIntent | undefined;
   allowInitialProfile?: boolean;
   onSessionSaved?: () => void;
 }) {
@@ -53,10 +53,12 @@ export function createSignInRuntime(options: {
   let flow: SignInFlow | undefined;
   function result(state: State, code?: string, current?: SignInFlow): CallToolResult {
     const value = { state, ...(code ? { error: { code } } : {}) };
+    const includeFlow = current && (["credentials", "otp", "working"].includes(state) ||
+      (state === "complete" && current.resumeRequest && now() < current.expiresAt));
     return {
       content: [{ type: "text", text: JSON.stringify(value) }],
       structuredContent: value,
-      ...(current && ["credentials", "otp", "working"].includes(state) ? { _meta: {
+      ...(includeFlow ? { _meta: {
         flowId: current.id, hasSavedDetails: !!current.savedDetails, resumeRequest: current.resumeRequest,
         ...(current.resumeIntent ? { resumeIntent: current.resumeIntent } : {}),
         ...(options.resolveResume ? { requireResumeIntent: true } : {}),
@@ -82,7 +84,7 @@ export function createSignInRuntime(options: {
       if (flow && ["credentials", "otp", "working"].includes(flow.state)) {
         if (flow.scope !== scope) return result("failed", "SIGN_IN_IN_PROGRESS");
         if (!options.resolveResume) flow.resumeRequest = resumeRequest;
-        else if (!flow.resumeIntent && resumeRequest && resumeId) {
+        else if (!flow.resumeIntent && resumeRequest) {
           flow.resumeIntent = options.resolveResume(scope, resumeId);
           flow.resumeRequest = !!flow.resumeIntent;
         }
@@ -91,7 +93,7 @@ export function createSignInRuntime(options: {
       const saved = await profileStore.load();
       const enrolling = !saved && options.savedProfileOnly === true && options.allowInitialProfile === true;
       if (options.savedProfileOnly && !saved && !enrolling) return result("failed", "SIGN_IN_PROFILE_REQUIRED");
-      const resumeIntent = resumeRequest && resumeId ? options.resolveResume?.(scope, resumeId) : undefined;
+      const resumeIntent = resumeRequest ? options.resolveResume?.(scope, resumeId) : undefined;
       const shouldResume = resumeRequest && (!options.resolveResume || !!resumeIntent);
       flow = { id: randomUUID(), scope, enrolling, resumeRequest: shouldResume, resumeIntent, state: "credentials", expiresAt: now() + LIFETIME_MS,
         auth: options.createAuth?.() ?? new MeuhedetAuth(), savedDetails: saved ? loginDetails.parse(saved) : undefined };
@@ -178,12 +180,12 @@ export function registerSignIn(server: McpServer, runtime: ReturnType<typeof cre
     }));
   }
   server.registerTool("meuhedet_sign_in", {
-    description: "Open the private Meuhedet sign-in card in the current chat. Pass resumeRequest=true when a pending user request was blocked by authentication. In family mode also pass only the resumeId returned by that failed request. Opening the card sends no SMS. The user requests a code and enters it in the card. Never ask for an SMS code in a chat message or call the app-only action tool.",
+    description: "Open the private Meuhedet sign-in card in the current chat. Pass resumeRequest=true when a pending user request was blocked by authentication, and include its resumeId when returned. A missing resumeId can only use one matching continuation in this chat. For sign-in alone omit both. Opening the card sends no SMS. The user requests a code and enters it in the card. Never ask for an SMS code in a chat message or call the app-only action tool.",
     inputSchema: z.object({ resumeRequest: z.boolean().optional(), resumeId: resumeIdInput, language: cardLanguageInput }).strict(),
     annotations: { readOnlyHint: runtime.savedProfileOnly === true, destructiveHint: false, openWorldHint: false },
     _meta: cardToolMetadata(RESOURCE),
   }, ({ resumeRequest, resumeId, language }, ctx) => options.serialize(async () => {
-    const result = await runtime.start(options.scope(ctx), resumeRequest, resumeId);
+    const result = await runtime.start(options.scope(ctx), resumeRequest ?? !!resumeId, resumeId);
     return language ? { ...result, _meta: { ...result._meta, language } } : result;
   }));
   server.registerTool("meuhedet_sign_in_action", {

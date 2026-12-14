@@ -3,7 +3,7 @@ import { acceptedContent, inputRequired, inputResponse, type McpServer, type Ser
 import * as z from "zod/v4";
 import { MeuhedetAppointmentClient, MeuhedetDirectory, MeuhedetError, UpstreamError, ReauthenticationRequired, scheduledProviderIdPattern,
   type MeuhedetSession, type PatientBinding, type AppointmentChoice, type PreparedAppointment } from "@meuhedet/core";
-import { profileInput, type PatientTarget } from "./patient-context";
+import { profileInput, type PatientReadIntent, type PatientTarget } from "./patient-context";
 import type { SessionStore } from "@meuhedet/cli/store";
 import { FileBookingJournal, type BookingJournal } from "./booking-journal";
 import { registerBookingTools, registerCancellationTools, registerRescheduleTools,
@@ -47,6 +47,7 @@ export interface AppointmentToolsOptions {
   recordRef(target: PatientTarget, kind: "appointment", values: string[]): string;
   openPatient(session: MeuhedetSession, ctx: ServerContext, profileRef?: string): Promise<{ session: MeuhedetSession; target?: PatientTarget }>;
   approvalScope(ctx: ServerContext): string | undefined;
+  rememberResume(ctx: ServerContext, profileRef: string | undefined, intent: PatientReadIntent): string | undefined;
   now?: () => number;
   mintApproval(proposalId: string, nonce: string, ctx: ServerContext): Promise<string>;
 }
@@ -59,13 +60,15 @@ export function registerAppointmentTools(server: McpServer, options: Appointment
   const now = options.now ?? Date.now;
   const proposals = new Map<string, Proposal>();
   const readonly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true };
-  async function safe(work: () => Promise<CallToolResult>) {
+  async function safe(work: () => Promise<CallToolResult>, continuation?: () => string | undefined) {
     try { return await work(); }
     catch (error) {
       if (error instanceof ReauthenticationRequired) {
         proposals.clear();
-        if (options.signInInstruction)
-          return { ...output({ error: { code: error.code, instruction: options.signInInstruction } }), isError: true };
+        if (options.signInInstruction) {
+          const resumeId = continuation?.();
+          return { ...output({ error: { code: error.code, instruction: options.signInInstruction }, ...(resumeId ? { resumeId } : {}) }), isError: true };
+        }
       }
       return failure(error instanceof MeuhedetError ? error.code : "APPOINTMENT_OPERATION_FAILED");
     }
@@ -106,17 +109,21 @@ export function registerAppointmentTools(server: McpServer, options: Appointment
       (options.allowNewAppointments || options.allowBooking ? " When choosing a slot to book, always use type 0 and report when no in-person slot is available." : ""),
     inputSchema: z.object({ profileRef: profileInput, providerId: z.string().regex(scheduledProviderIdPattern), date, appointmentType: z.union([z.literal(0), z.literal(1), z.literal(2)]).default(0), scope: z.enum(["month", "day"]) }).strict(),
     annotations: readonly,
-  }, (input, ctx) => safe(() => options.serialize(async () => {
-    try {
-      const { client, target } = await connected(ctx, input.profileRef);
-      const result = await client.availability(input.providerId, input.date, input.appointmentType, input.scope);
-      await options.store.save(await client.exportSession());
-      return output(target ? { ...result, patient: target.profile } : result);
-    } catch (error) {
-      if (error instanceof ReauthenticationRequired) await options.expireSession?.();
-      throw error;
-    }
-  })));
+  }, (input, ctx) => {
+    let resumeProfileRef = input.profileRef;
+    return safe(() => options.serialize(async () => {
+      try {
+        const { client, target } = await connected(ctx, input.profileRef);
+        resumeProfileRef = target?.profile.profileRef ?? resumeProfileRef;
+        const result = await client.availability(input.providerId, input.date, input.appointmentType, input.scope);
+        await options.store.save(await client.exportSession());
+        return output(target ? { ...result, patient: target.profile } : result);
+      } catch (error) {
+        if (error instanceof ReauthenticationRequired) await options.expireSession?.();
+        throw error;
+      }
+    }), () => options.rememberResume(ctx, resumeProfileRef, { tool: "meuhedet_appointment_availability", args: input }));
+  });
   if (options.readOnly) {
     if (options.allowReschedule === true || options.previewReschedule === true)
       registerRescheduleTools(server, options, journal);

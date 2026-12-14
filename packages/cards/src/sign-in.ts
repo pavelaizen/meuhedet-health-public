@@ -140,7 +140,9 @@ async function continueRequest() {
   if (step !== 'complete' || resume.disabled || !host.resume || (requireResumeIntent && !resumeIntent)) return;
   resume.disabled = true;
   try {
-    await host.resume(resumeIntent ? text.profileFollowUp + " " + resumeIntent.tool + " " + JSON.stringify(resumeIntent.args) : text.followUp);
+    const followUp = resumeIntent?.tool === "meuhedet_list_profiles" ? text.profileLookupFollowUp
+      : resumeIntent ? text.profileFollowUp + " " + resumeIntent.tool + " " + JSON.stringify(resumeIntent.args) : text.followUp;
+    await host.resume(followUp);
     message.textContent = text.continued;
   } catch {
     resume.disabled = false;
