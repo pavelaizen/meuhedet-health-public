@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage } from "node:http";
-import { chatGptApprovalScope } from "./chatgpt-host";
+import { chatGptApprovalScope, chatGptSignInOwner } from "./chatgpt-host";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { createMcpHandler } from "@modelcontextprotocol/server";
@@ -11,7 +11,8 @@ const mcpUrl = "http://localhost/mcp";
 export function createMeuhedetHttpMcp(options: McpOptions = {}) {
   const config: McpOptions = { ...options, readOnly: true, allowBooking: false,
     familyProfiles: options.familyProfiles ?? true, allowReschedule: options.allowReschedule === true,
-    previewReschedule: true, approvalScope: options.approvalScope ?? chatGptApprovalScope };
+    previewReschedule: true, approvalScope: options.approvalScope ?? chatGptApprovalScope,
+    signInOwner: options.approvalScope ? undefined : chatGptSignInOwner };
   const account = createAccountRuntime(config);
   const handler = createMcpHandler(() => createMeuhedetMcpServer(config, account), { maxRequestBodySize: maxBodyBytes });
   return { handler, close: account.close };

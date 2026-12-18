@@ -80,6 +80,6 @@ function connectCard({ render, teardown, timeoutMs, timeoutMessage, failureMessa
     new ResizeObserver(() => send({ method: "ui/notifications/size-changed",
       params: { height: element.offsetHeight } })).observe(element);
   }
-  return { request, initialize, observeSize };
+  return { request, initialize, observeSize, requestTeardown: () => send({ method: "ui/notifications/request-teardown" }) };
 }
 `;

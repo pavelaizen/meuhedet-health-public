@@ -8,8 +8,8 @@ import * as z from "zod/v4";
 import type { PatientReadIntent } from "./patient-context";
 import { signInComponent } from "./sign-in-component";
 
-const RESOURCE = "ui://meuhedet/sign-in-v6.html";
-const PREVIOUS_RESOURCES = ["ui://meuhedet/sign-in-v5.html", "ui://meuhedet/sign-in-v4.html", "ui://meuhedet/sign-in-v3.html", "ui://meuhedet/sign-in-v2.html"];
+const RESOURCE = "ui://meuhedet/sign-in-v7.html";
+const PREVIOUS_RESOURCES = ["ui://meuhedet/sign-in-v6.html", "ui://meuhedet/sign-in-v5.html", "ui://meuhedet/sign-in-v4.html", "ui://meuhedet/sign-in-v3.html", "ui://meuhedet/sign-in-v2.html"];
 const LIFETIME_MS = 10 * 60_000;
 const loginDetails = z.object({ username: z.string().regex(/^\d{5,9}$/), mobilePhoneNumber: z.string().regex(/^05\d{8}$/) }).strict();
 const resumeIdInput = z.uuid().optional();
@@ -19,9 +19,12 @@ const actionInput = loginDetails.partial().extend({
 }).strict();
 export type LoginDetails = z.infer<typeof loginDetails>;
 type State = "credentials" | "otp" | "working" | "complete" | "cancelled" | "expired" | "failed";
+const activeStates = new Set<State>(["credentials", "otp", "working"]);
 interface SignInFlow {
   id: string;
+  viewId: string;
   scope: string;
+  owner?: string;
   state: State;
   expiresAt: number;
   auth: SignInAuth;
@@ -31,6 +34,7 @@ interface SignInFlow {
   enrolling: boolean;
   resumeRequest: boolean;
   resumeIntent?: PatientReadIntent;
+  resumeId?: string;
   errorCode?: string;
 }
 export interface SignInAuth {
@@ -51,15 +55,16 @@ export function createSignInRuntime(options: {
   const now = options.now ?? Date.now;
   const profileStore = options.profileStore ?? new FileSessionStore<LoginDetails>(join(configDirectory(), "sign-in-profile.json"));
   let flow: SignInFlow | undefined;
-  function result(state: State, code?: string, current?: SignInFlow): CallToolResult {
-    const value = { state, ...(code ? { error: { code } } : {}) };
-    const includeFlow = current && (["credentials", "otp", "working"].includes(state) ||
+  function result(state: State, code?: string, current?: SignInFlow,
+    recovery?: { retryAfterSeconds: number; canRestart: boolean }): CallToolResult {
+    const value = { state, ...(code ? { error: { code, ...recovery } } : {}) };
+    const includeFlow = current && (activeStates.has(state) ||
       (state === "complete" && current.resumeRequest && now() < current.expiresAt));
     return {
       content: [{ type: "text", text: JSON.stringify(value) }],
       structuredContent: value,
       ...(includeFlow ? { _meta: {
-        flowId: current.id, hasSavedDetails: !!current.savedDetails, resumeRequest: current.resumeRequest,
+        flowId: current.id, viewId: current.viewId, hasSavedDetails: !!current.savedDetails, resumeRequest: current.resumeRequest,
         ...(current.resumeIntent ? { resumeIntent: current.resumeIntent } : {}),
         ...(options.resolveResume ? { requireResumeIntent: true } : {}),
         ...(options.savedProfileOnly && !current.enrolling ? { savedProfileOnly: true } : {}),
@@ -67,43 +72,74 @@ export function createSignInRuntime(options: {
       ...(code ? { isError: true } : {}),
     };
   }
-  async function expire() {
-    if (flow && now() >= flow.expiresAt && ["credentials", "otp", "working"].includes(flow.state)) {
-      flow.state = "expired";
-      flow.challengeId = undefined;
-      flow.details = undefined;
-      flow.savedDetails = undefined;
-      await flow.auth.cancelLogin().catch(() => undefined);
-    }
+  async function end(current: SignInFlow, state: "expired" | "cancelled") {
+    current.state = state;
+    current.challengeId = undefined;
+    current.details = undefined;
+    current.savedDetails = undefined;
+    await current.auth.cancelLogin().catch(() => undefined);
   }
-  async function start(scope: string | undefined, resumeRequest = false, resumeId?: string) {
+  async function expire() {
+    if (flow && now() >= flow.expiresAt && activeStates.has(flow.state)) await end(flow, "expired");
+  }
+  function findFlow(scope: string | undefined, flowId: string) {
+    return scope && flow?.id === flowId && flow.scope === scope ? flow : undefined;
+  }
+  function status(scope: string | undefined, flowId: string) {
+    const current = findFlow(scope, flowId);
+    if (!current) return result("failed", "SIGN_IN_FLOW_UNAVAILABLE");
+    if (now() >= current.expiresAt && activeStates.has(current.state)) return result("expired");
+    return result(current.state, current.errorCode, current);
+  }
+  async function start(scope: string | undefined, resumeRequest = false, resumeId?: string,
+    recovery?: { restart?: boolean; owner?: string }) {
     if (!scope) return result("failed", "SIGN_IN_SCOPE_UNAVAILABLE");
     try {
       await expire();
       if (await options.store.load()) return result("complete");
-      if (flow && ["credentials", "otp", "working"].includes(flow.state)) {
-        if (flow.scope !== scope) return result("failed", "SIGN_IN_IN_PROGRESS");
-        if (!options.resolveResume) flow.resumeRequest = resumeRequest;
-        else if (!flow.resumeIntent && resumeRequest) {
-          flow.resumeIntent = options.resolveResume(scope, resumeId);
-          flow.resumeRequest = !!flow.resumeIntent;
+      const active = flow && activeStates.has(flow.state) ? flow : undefined;
+      if (active) {
+        const sameChat = active.scope === scope;
+        const sameOwner = !!recovery?.owner && active.owner === recovery.owner;
+        const canRestart = active.state !== "working" && (sameChat || sameOwner);
+        if (!recovery?.restart || !canRestart) {
+          if (!sameChat || recovery?.restart) return result("failed", "SIGN_IN_IN_PROGRESS", undefined, {
+            retryAfterSeconds: Math.max(0, Math.ceil((active.expiresAt - now()) / 1000)), canRestart,
+          });
+          if (!options.resolveResume) active.resumeRequest = resumeRequest;
+          else if (!active.resumeIntent && resumeRequest) {
+            active.resumeIntent = options.resolveResume(scope, resumeId);
+            active.resumeId = active.resumeIntent ? resumeId : undefined;
+            active.resumeRequest = !!active.resumeIntent;
+          }
+          return result(active.state, undefined, active);
         }
-        return result(flow.state, undefined, flow);
       }
       const saved = await profileStore.load();
       const enrolling = !saved && options.savedProfileOnly === true && options.allowInitialProfile === true;
       if (options.savedProfileOnly && !saved && !enrolling) return result("failed", "SIGN_IN_PROFILE_REQUIRED");
-      const resumeIntent = resumeRequest ? options.resolveResume?.(scope, resumeId) : undefined;
+      const auth = options.createAuth?.() ?? new MeuhedetAuth();
+      const savedDetails = saved ? loginDetails.parse(saved) : undefined;
+      const resolvedIntent = resumeRequest ? options.resolveResume?.(scope, resumeId) : undefined;
+      const previous = resumeRequest && active?.scope === scope && (!resumeId || resumeId === active.resumeId)
+        ? active : undefined;
+      const resumeIntent = resolvedIntent ?? previous?.resumeIntent;
       const shouldResume = resumeRequest && (!options.resolveResume || !!resumeIntent);
-      flow = { id: randomUUID(), scope, enrolling, resumeRequest: shouldResume, resumeIntent, state: "credentials", expiresAt: now() + LIFETIME_MS,
-        auth: options.createAuth?.() ?? new MeuhedetAuth(), savedDetails: saved ? loginDetails.parse(saved) : undefined };
-      return result(flow.state, undefined, flow);
+      const next: SignInFlow = {
+        id: randomUUID(), viewId: randomUUID(), scope, owner: recovery?.owner, enrolling,
+        resumeRequest: shouldResume, resumeIntent, resumeId: resolvedIntent ? resumeId : previous?.resumeId,
+        state: "credentials", expiresAt: now() + LIFETIME_MS,
+        auth, savedDetails,
+      };
+      if (active) await end(active, "cancelled");
+      flow = next;
+      return result(next.state, undefined, next);
     } catch { return result("failed", "SIGN_IN_UNAVAILABLE"); }
   }
   async function act(scope: string | undefined, { flowId, action, username, mobilePhoneNumber, code }: z.infer<typeof actionInput>) {
     await expire();
-    if (!flow || flow.id !== flowId || !scope || flow.scope !== scope) return result("failed", "SIGN_IN_FLOW_UNAVAILABLE");
-    const current = flow;
+    const current = findFlow(scope, flowId);
+    if (!current) return result("failed", "SIGN_IN_FLOW_UNAVAILABLE");
     if (options.savedProfileOnly && (action === "forget" ||
       !current.enrolling && (action === "credentials" || username || mobilePhoneNumber)))
       return result(current.state, "SIGN_IN_SAVED_PROFILE_ONLY", current);
@@ -119,11 +155,7 @@ export function createSignInRuntime(options: {
       } catch { return result(current.state, "PROFILE_STORE_UNAVAILABLE", current); }
     }
     if (action === "cancel") {
-      current.state = "cancelled";
-      current.challengeId = undefined;
-      current.details = undefined;
-      current.savedDetails = undefined;
-      await current.auth.cancelLogin().catch(() => undefined);
+      await end(current, "cancelled");
       return result(current.state);
     }
     const valid = action === "saved" ? current.state === "credentials" && current.savedDetails && !username && !mobilePhoneNumber && !code
@@ -166,11 +198,12 @@ export function createSignInRuntime(options: {
       return result("failed", current.errorCode);
     }
   }
-  return { start, act, savedProfileOnly: options.savedProfileOnly };
+  return { start, act, status, savedProfileOnly: options.savedProfileOnly };
 }
 
 export function registerSignIn(server: McpServer, runtime: ReturnType<typeof createSignInRuntime>, options: {
   scope(ctx: ServerContext): string | undefined;
+  owner?(ctx: ServerContext): string | undefined;
   serialize<T>(work: () => Promise<T>): Promise<T>;
 }) {
   const mimeType = "text/html;profile=mcp-app";
@@ -180,12 +213,13 @@ export function registerSignIn(server: McpServer, runtime: ReturnType<typeof cre
     }));
   }
   server.registerTool("meuhedet_sign_in", {
-    description: "Open the private Meuhedet sign-in card in the current chat. Pass resumeRequest=true when a pending user request was blocked by authentication, and include its resumeId when returned. A missing resumeId can only use one matching continuation in this chat. For sign-in alone omit both. Opening the card sends no SMS. The user requests a code and enters it in the card. Never ask for an SMS code in a chat message or call the app-only action tool.",
-    inputSchema: z.object({ resumeRequest: z.boolean().optional(), resumeId: resumeIdInput, language: cardLanguageInput }).strict(),
+    description: "Open the private Meuhedet sign-in card in the current chat. Pass resumeRequest=true when a pending user request was blocked by authentication, and include its resumeId when returned. A missing resumeId can only use one matching continuation in this chat. For sign-in alone omit both. If the user asks to restart an unfinished sign-in, pass restart=true to replace the previous attempt. If SIGN_IN_IN_PROGRESS returns canRestart=true, offer a restart. Otherwise report retryAfterSeconds when present. Opening the card sends no SMS. The user requests a code and enters it in the card. Never ask for an SMS code in a chat message or call the app-only action tool.",
+    inputSchema: z.object({ resumeRequest: z.boolean().optional(), resumeId: resumeIdInput, restart: z.boolean().optional(), language: cardLanguageInput }).strict(),
     annotations: { readOnlyHint: runtime.savedProfileOnly === true, destructiveHint: false, openWorldHint: false },
     _meta: cardToolMetadata(RESOURCE),
-  }, ({ resumeRequest, resumeId, language }, ctx) => options.serialize(async () => {
-    const result = await runtime.start(options.scope(ctx), resumeRequest ?? !!resumeId, resumeId);
+  }, ({ resumeRequest, resumeId, restart, language }, ctx) => options.serialize(async () => {
+    const result = await runtime.start(options.scope(ctx), resumeRequest ?? !!resumeId, resumeId,
+      { restart, owner: options.owner?.(ctx) });
     return language ? { ...result, _meta: { ...result._meta, language } } : result;
   }));
   server.registerTool("meuhedet_sign_in_action", {
@@ -194,4 +228,10 @@ export function registerSignIn(server: McpServer, runtime: ReturnType<typeof cre
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     _meta: { ui: { visibility: ["app"] } },
   }, (input, ctx) => options.serialize(() => runtime.act(options.scope(ctx), input)));
+  server.registerTool("meuhedet_sign_in_status", {
+    description: "Read the status of the sign-in card in its originating conversation.",
+    inputSchema: z.object({ flowId: z.uuid() }).strict(),
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    _meta: { ui: { visibility: ["app"] } },
+  }, ({ flowId }, ctx) => options.serialize(async () => runtime.status(options.scope(ctx), flowId)));
 }

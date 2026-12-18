@@ -18,7 +18,8 @@ it("starts the built stdio entry and never prints clinical content on stdout out
   await client.connect(transport);
   try {
     const tools = (await client.listTools()).tools;
-    expect(tools.length).toBe(20);
+    expect(tools.length).toBe(21);
+    expect(tools.find(tool => tool.name === "meuhedet_sign_in_status")?.annotations?.readOnlyHint).toBe(true);
     const status = await client.callTool({ name: "meuhedet_session_status", arguments: {} });
     expect(JSON.stringify(status)).toContain("sessionSaved");
     expect(stderr).toBe("");

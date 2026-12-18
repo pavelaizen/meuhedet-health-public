@@ -44,6 +44,7 @@ export interface SignInView {
   state: "credentials" | "otp" | "working" | "complete" | "cancelled" | "expired" | "failed";
   error?: { code: string };
   flowId?: string;
+  viewId?: string;
   hasSavedDetails?: boolean;
   savedProfileOnly?: boolean;
   resumeRequest?: boolean;
@@ -54,6 +55,7 @@ export interface SignInView {
 export type ConnectSignInCard = (render: (view: SignInView, newRequest?: boolean) => void) => {
   start(element: HTMLElement): Promise<void>;
   resume?(text: string): Promise<void>;
+  finish?(viewId?: string): void;
   act(input: {
     flowId: string;
     action: "credentials" | "saved" | "otp" | "cancel" | "forget" | "state";

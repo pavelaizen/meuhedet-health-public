@@ -24,6 +24,10 @@ On the single-account private HTTP tunnel, set `MEUHEDET_HTTP_SIGN_IN=1` and ref
 
 A missing or expired session prompts the assistant to open the sign-in card. For an interrupted request, **Connect and continue** resumes after SMS verification. If the chat declines the automatic follow-up, the card offers **Continue my request**. Profile lookup, availability checks and appointment preparations can resume. If sign-in interrupted an appointment confirmation, the continuation checks the patient's calendar and any new change requires fresh confirmation.
 
+If the sign-in card disappeared, ask the assistant to restart Meuhedet sign-in in the intended chat. The assistant passes `restart=true` to `meuhedet_sign_in`. The private ChatGPT connection can replace an unfinished attempt from another chat belonging to the same user and workspace. The new card uses its own SMS code and continuation. Opening the card sends no SMS. If a restart is unavailable, the response reports the remaining time before the old attempt expires.
+
+After sign-in and any requested follow-up, the card asks the chat host to close it. Hosts may retain a compact completion status. On reopen, the card restores completion where supported or checks the sign-in flow before showing the SMS form.
+
 The server must be connected to an MCP Apps host before the component can render. In other hosts, use the local `login --browser` fallback.
 
 Native host rendering remains unverified; protocol tests use synthetic credentials and an in-memory MCP connection. The standalone browser login and dashboard lab read have completed a live authenticated run; this does not establish completeness or validate every API reader.

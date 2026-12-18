@@ -34,7 +34,7 @@ const card = document.getElementById('sign-in');
 const title = document.getElementById('title');
 const intro = document.getElementById('intro');
 let language, text = copy.en;
-let flowId, step, resumeIntent, requireResumeIntent = false, hasSavedDetails = false, resumeAfterSignIn = false;
+let flowId, viewId, step, resumeIntent, requireResumeIntent = false, hasSavedDetails = false, resumeAfterSignIn = false;
 const resume = document.getElementById("resume");
 const host = connectSignInCard(render);
 function signInMessage(code) {
@@ -50,6 +50,7 @@ function render(data, newRequest) {
   if (!data) return;
   if ((data.flowId && data.flowId !== flowId) || (newRequest && !data.flowId)) {
     flowId = data.flowId;
+    viewId = data.viewId;
     resumeIntent = undefined;
     requireResumeIntent = false;
     resumeAfterSignIn = false;
@@ -61,13 +62,17 @@ function render(data, newRequest) {
   resumeAfterSignIn = data.resumeRequest ?? resumeAfterSignIn;
   requireResumeIntent = data.requireResumeIntent ?? requireResumeIntent;
   resumeIntent = data.resumeIntent ?? resumeIntent;
-  resume.hidden = step !== 'complete' || !host.resume || (requireResumeIntent && !resumeIntent);
+  resume.hidden = step !== 'complete' || !host.resume || (requireResumeIntent && !resumeIntent) ||
+    (!!host.finish && !resumeAfterSignIn);
   resume.textContent = text.resume;
   cancel.textContent = text.cancel;
   hasSavedDetails = !!data.hasSavedDetails;
   forget.hidden = data.savedProfileOnly || step !== 'credentials' || !hasSavedDetails;
   forget.textContent = text.forget;
-  document.getElementById('privacy').textContent = text.private;
+  const privacy = document.getElementById('privacy');
+  privacy.textContent = text.private;
+  privacy.hidden = !['credentials', 'otp', 'working'].includes(step);
+  intro.hidden = step === 'complete' && resume.hidden;
   message.textContent = data.error ? signInMessage(data.error.code) : '';
   form.hidden = !['credentials', 'otp'].includes(step);
   if (step === 'credentials') {
@@ -132,19 +137,34 @@ form.addEventListener('submit', async event => {
     cancel.disabled = false;
     forget.disabled = false;
   }
-  if (flowId === submittedFlow && submittedStep === 'otp' && resumeAfterSignIn) await continueRequest();
+  if (flowId === submittedFlow && submittedStep === 'otp' && step === 'complete') {
+    if (resumeAfterSignIn) await continueRequest();
+    else if (host.finish) finish();
+  }
 });
 cancel.addEventListener('click',async()=>{try{render(await action('cancel'))}catch{fields.replaceChildren();form.hidden=true;message.textContent=text.failed}});
 forget.addEventListener('click',async()=>{forget.disabled=true;try{render(await action('forget'))}catch{message.textContent=text.failed}finally{forget.disabled=false}});
+function finish() {
+  resume.hidden = true;
+  intro.hidden = true;
+  if (host.finish) {
+    message.textContent = "";
+    host.finish(viewId);
+  }
+}
 async function continueRequest() {
-  if (step !== 'complete' || resume.disabled || !host.resume || (requireResumeIntent && !resumeIntent)) return;
+  if (step !== 'complete' || resume.hidden || resume.disabled || !host.resume || (requireResumeIntent && !resumeIntent)) return;
   resume.disabled = true;
+  const submittedFlow = flowId;
   try {
     const followUp = resumeIntent?.tool === "meuhedet_list_profiles" ? text.profileLookupFollowUp
       : resumeIntent ? text.profileFollowUp + " " + resumeIntent.tool + " " + JSON.stringify(resumeIntent.args) : text.followUp;
     await host.resume(followUp);
+    if (flowId !== submittedFlow) return;
     message.textContent = text.continued;
+    finish();
   } catch {
+    if (flowId !== submittedFlow) return;
     resume.disabled = false;
     message.textContent = text.manualContinue;
   }

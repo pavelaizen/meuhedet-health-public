@@ -42,6 +42,7 @@ export interface McpOptions {
   patientContextStore?: PatientContextStore;
   patientConnection?: (session: MeuhedetSession) => MeuhedetClient;
   createAuth?: () => SignInAuth;
+  signInOwner?: (ctx: ServerContext) => string | undefined;
   now?: () => number;
   directory?: AppointmentToolsOptions["directory"];
   appointments?: AppointmentToolsOptions["appointments"];
@@ -286,7 +287,7 @@ export function createMeuhedetMcpServer(options: McpOptions = {}, runtime?: Retu
       : "Meuhedet account reads and public doctor search. Booking requires an exact reviewed proposal, explicit user intent and host-mediated confirmation; execution is disabled by default. Never book during read-only or development tasks. Use meuhedet_sign_in for in-chat authentication when supported; login --browser is the fallback. Never call the app-only sign-in action from the model. Preserve Hebrew text, dates and units. Do not assume absence of care from a missing row. Do not send credentials in tool arguments."),
   });
   if (!runtime) server.server.onclose = account.close;
-  if (account.signIn) registerSignIn(server, account.signIn, { scope: approvalScope, serialize });
+  if (account.signIn) registerSignIn(server, account.signIn, { scope: approvalScope, owner: options.signInOwner, serialize });
   if (account.familyProfiles) {
     server.registerTool("meuhedet_list_profiles", {
       description: "List only patients delegated by Meuhedet to this signed-in account, and show the profile selected for this conversation. Resolve any explicitly named patient here before using a personal tool. If a name is ambiguous or absent, ask rather than using the default.",

@@ -122,12 +122,13 @@ it.each(["credentials", "saved"] as const)("continues after verified SMS when si
     state: input.action === "otp" ? "complete" as const : "otp" as const,
   }));
   const resume = vi.fn(async () => {});
+  const finish = vi.fn(() => expect(resume).toHaveBeenCalledTimes(1));
   const adapter: ConnectSignInCard = render => ({
     async start() {
-      render({ state: "credentials", flowId: "example", hasSavedDetails: action === "saved", resumeRequest: true });
+      render({ state: "credentials", flowId: "example", viewId: "sms-view", hasSavedDetails: action === "saved", resumeRequest: true });
     },
     act,
-    resume,
+    resume, finish,
   });
   const view = mount(renderSignInCard("const connectSignInCard = adapter;"), adapter);
   await view.perform("form:submit");
@@ -137,22 +138,28 @@ it.each(["credentials", "saved"] as const)("continues after verified SMS when si
   await view.perform("form:submit");
   expect(act.mock.calls[1]?.[0].action).toBe("otp");
   expect(resume).toHaveBeenCalledTimes(1);
+  expect(finish).toHaveBeenCalledExactlyOnceWith("sms-view");
+  expect(view.element("form").hidden).toBe(true);
+  expect(view.element("resume").hidden).toBe(true);
   await view.perform("resume:click");
   expect(resume).toHaveBeenCalledTimes(1);
 });
 
 it("offers a retry if the chat declines to continue after successful sign-in", async () => {
   const resume = vi.fn(async () => {}).mockRejectedValueOnce(new Error("unavailable"));
+  const finish = vi.fn();
   const adapter: ConnectSignInCard = render => ({
     async start() { render({ state: "otp", flowId: "example", resumeRequest: true }); },
     async act() { return { state: "complete" }; },
-    resume,
+    resume, finish,
   });
   const view = mount(renderSignInCard("const connectSignInCard = adapter;"), adapter);
   await view.perform("form:submit");
   expect(view.element("resume")).toMatchObject({ hidden: false, disabled: false });
+  expect(finish).not.toHaveBeenCalled();
   await view.perform("resume:click");
   expect(resume).toHaveBeenCalledTimes(2);
+  expect(finish).toHaveBeenCalledOnce();
 });
 
 it("discards the old patient's continuation when the same widget opens another login", async () => {

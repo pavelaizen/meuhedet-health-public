@@ -1,10 +1,21 @@
 import type { ServerContext } from "@modelcontextprotocol/server";
 
 /** The private HTTP tunnel supplies these fields on behalf of ChatGPT. */
-export function chatGptApprovalScope(ctx: ServerContext): string | undefined {
+function chatGptScopeFields(ctx: ServerContext): string[] | undefined {
   const fields = ["openai/organization", "openai/subject", "openai/session"].map(key => ctx.mcpReq._meta?.[key]);
-  if (fields.some(value => typeof value !== "string" || !value || value.length > 512)) return undefined;
-  return JSON.stringify(fields);
+  if (!fields.every((value): value is string => typeof value === "string" && !!value && value.length <= 512))
+    return undefined;
+  return fields;
+}
+
+export function chatGptApprovalScope(ctx: ServerContext): string | undefined {
+  const fields = chatGptScopeFields(ctx);
+  return fields && JSON.stringify(fields);
+}
+
+export function chatGptSignInOwner(ctx: ServerContext): string | undefined {
+  const fields = chatGptScopeFields(ctx);
+  return fields && JSON.stringify(fields.slice(0, 2));
 }
 
 export const chatGptTemplate = (uri: string) => ({ "openai/outputTemplate": uri });
