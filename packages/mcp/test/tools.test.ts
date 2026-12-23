@@ -260,6 +260,16 @@ it("exposes only the owner's referral summaries, prescription details and doctor
         expect(reference).toBe("a".repeat(64));
         return { bytes: Buffer.from("synthetic image"), mime: "image/png", name: "Visit summary" };
       },
+      instituteResults: async ({ fromDate, toDate, query }) => {
+        expect({ fromDate, toDate, query }).toEqual({ fromDate: "2026-01-01", toDate: "2026-12-31", query: "CT" });
+        return { fromDate, toDate, total: 1, results: [{ date: "2026-09-03", description: "Demo CT",
+          institute: "Example", doctor: "", documentRefs: ["b".repeat(64)] }] };
+      },
+      instituteReport: async (reference, range) => {
+        expect(reference).toBe("b".repeat(64));
+        expect(range).toEqual({ fromDate: "2026-01-01", toDate: "2026-12-31" });
+        return { bytes: Buffer.from("synthetic image"), mime: "image/png", name: "Institute report" };
+      },
       doctorCorrespondence: async () => ({ Items: [
         { ...ownCase, CustomerId: "synthetic-other", LoginCustomerId: "synthetic-other", DoctorResponse: { DetailedDesc: "sensitive-private-field" } }, ownCase,
       ], Pending: [{ ...ownCase, DoctorResponse: null, Status: 1 }], HiddenItems: [{ ...ownCase, CustomerReferenceRequest: "sensitive-private-field" }] }),
@@ -299,6 +309,13 @@ it("exposes only the owner's referral summaries, prescription details and doctor
     const visits = await client.callTool({ name: "meuhedet_visit_summaries",
       arguments: { fromDate: "2026-09-03", doctor: "Dr. Test" } });
     expect(visits.structuredContent).toMatchObject({ total: 1, summaries: [{ documentRef: "a".repeat(64) }] });
+    const range = { fromDate: "2026-01-01", toDate: "2026-12-31" };
+    const exams = await client.callTool({ name: "meuhedet_institute_results", arguments: { ...range, query: "CT" } });
+    expect(exams.structuredContent).toMatchObject({ total: 1, results: [{ documentRefs: ["b".repeat(64)] }] });
+    const report = await client.callTool({ name: "meuhedet_read_institute_report",
+      arguments: { ...range, documentRef: "b".repeat(64) } });
+    expect(report.structuredContent).toEqual({ name: "Institute report", page: 1, pages: 1 });
+    expect(report.content).toContainEqual(expect.objectContaining({ type: "image", mimeType: "image/png" }));
     const invalidVisit = await client.callTool({ name: "meuhedet_visit_summaries",
       arguments: { fromDate: "2026-09-04", toDate: "2026-09-03" } });
     expect(invalidVisit.isError).toBe(true);

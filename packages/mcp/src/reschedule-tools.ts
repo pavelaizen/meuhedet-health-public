@@ -67,10 +67,16 @@ const cardInstruction = "The interactive Meuhedet card displays the available ac
   "If a text reply is needed, say only the equivalent of ‘See the Meuhedet card for the current status.’ in the conversation language. " +
   "The reply stays in the chat when the card updates. Do not ask the user to confirm in the reply or say the change is pending or complete. " +
   "Do not create a second card, table, status badge, or visual summary.";
+const cardMimeType = "text/html;profile=mcp-app";
 
 function supportsForm(server: McpServer): boolean {
   const elicitation = server.server.getClientCapabilities()?.elicitation;
   return !!elicitation && (!!elicitation.form || Object.keys(elicitation).length === 0);
+}
+
+function supportsAppCard(server: McpServer): boolean {
+  const mimeTypes = server.server.getClientCapabilities()?.extensions?.["io.modelcontextprotocol/ui"]?.mimeTypes;
+  return Array.isArray(mimeTypes) && mimeTypes.includes(cardMimeType);
 }
 
 function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
@@ -85,11 +91,10 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
   const card = enableExecution && (options.appointmentCards === true || name === "reschedule" && options.rescheduleCard === true)
     ? appointmentCard(name) : undefined;
   if (card) {
-    const mimeType = "text/html;profile=mcp-app";
     for (const [index, uri] of [card.uri, ...card.previousUris].entries()) {
       const label = index === 0 ? "card" : "previous-card-" + index;
-      server.registerResource("meuhedet-" + name + "-" + label, uri, { mimeType }, async () => ({
-        contents: [{ uri, mimeType, text: card.markup, _meta: cardResourceMetadata(cardInstruction) }],
+      server.registerResource("meuhedet-" + name + "-" + label, uri, { mimeType: cardMimeType }, async () => ({
+        contents: [{ uri, mimeType: cardMimeType, text: card.markup, _meta: cardResourceMetadata(cardInstruction) }],
       }));
     }
   }
@@ -153,6 +158,9 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
     await options.store.save(await client.exportSession());
     if (!enableExecution)
       return output({ review: prepared.review, executionEnabled: false, appointmentChanged: false, ...(target ? { patient: target.profile } : {}) });
+    const form = supportsForm(server);
+    const preferCard = name === "appointment" || name === "cancellation";
+    const confirmationCard = card && (!form || preferCard && supportsAppCard(server)) ? card : undefined;
     const state = await journal.status(prepared.claimKey);
     let retryClaimKey: string | undefined;
     if (state === "cancelled" && name === "cancellation") {
@@ -168,7 +176,7 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
       const key = createHash("sha256").update("booking-conflict-retry:" + prepared.claimKey).digest("hex");
       const retryState = await journal.status(key);
       if (retryState) return priorAttempt(retryState, "blocked");
-      const retryAvailable = !!card && !supportsForm(server) && !!client.submitReplacement && prepared.review.providerId.startsWith("2_");
+      const retryAvailable = !!confirmationCard && !!client.submitReplacement && prepared.review.providerId.startsWith("2_");
       if (!retryConflict || !retryAvailable) return priorAttempt(state, "blocked", retryAvailable);
       retryClaimKey = key;
     } else if (state) {
@@ -178,14 +186,13 @@ function registerChange<Choice, Prepared extends PreparedChange<Choice>>(
     }
     const proposalId = randomUUID();
     const expiresAt = now() + 300_000;
-    const form = supportsForm(server);
-    const cardToken = card && !form ? randomBytes(32).toString("base64url") : undefined;
+    const cardToken = confirmationCard ? randomBytes(32).toString("base64url") : undefined;
     proposals.set(proposalId, { prepared, authenticatedAt: session.authenticatedAt, expiresAt, scope: scope!, cardToken, language, retryClaimKey, target });
     const details = { proposalId, review: prepared.review, ...(target ? { patientName: target.profile.name } : {}), expiresAt: new Date(expiresAt).toISOString() };
-    if (card && cardToken) return {
+    if (confirmationCard && cardToken) return {
       ...output({ confirmationMode: "card", appointmentChanged: false, instruction: cardInstruction, ...(target ? { patient: target.profile } : {}) }),
       _meta: { appointmentCard: { ...details, language, ...(name === "appointment" && retryClaimKey ? { retryConflict: true } : {}),
-        calendar: calendarOffer(prepared.review, proposalId, now(), language, target?.profile.name) }, [card.tokenKey]: cardToken },
+        calendar: calendarOffer(prepared.review, proposalId, now(), language, target?.profile.name) }, [confirmationCard.tokenKey]: cardToken },
     };
     return output({ ...details, appointmentChanged: false, ...(form ? {
       confirmationMode: "form", ...(language ? { language } : {}),

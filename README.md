@@ -99,6 +99,7 @@ All names below use the `meuhedet_` prefix. The host's `tools/list` response sho
 | Lab results | `lab_stickers`, `lab_results`, `lab_result` |
 | Prescriptions, medicines and approvals | `prescriptions`, `prescription_history`, `active_medicines`, `purchased_medicines`, `medicine_approvals`, `visit_approvals`, `visit_referrals` |
 | Visit summaries (סיכומי ביקור) | `visit_summaries`, `read_visit_summary` |
+| Institute results and report pages (תוצאות בדיקות מכונים, including CT, MRI and echocardiograms when available) | `institute_results`, `read_institute_report` |
 | Doctor correspondence | `doctor_correspondence`, `read_doctor_document`, `prepare_family_doctor_request` |
 | Card controls | `sign_in_action`, `confirm_appointment_card`, `confirm_reschedule_card`, `confirm_cancellation_card` are app-only tools used by their respective cards. |
 

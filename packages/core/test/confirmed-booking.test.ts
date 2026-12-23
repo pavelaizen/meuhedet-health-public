@@ -7,6 +7,8 @@ const choice = {
 };
 const route = "/api/appointment/create";
 const update = "/api/appointment/update";
+const appointmentTitle = "CreateAppointment 2022 :: AppointmentWizard :: AppointmentSwicher :: Title :: ";
+const referralNotice = "<p>בביקור ראשון לרופא/ה יש להצטייד בהפניה מרופא/ה מטפל/ת.</p>";
 const visit = { ServiceId: "demo", ServiceType: 2, AppointmentType: 0, AppointmentDateAndTime: choice.fromTime };
 const oldVisit = {
   ...visit, ServiceId: "original", AppointmentDateAndTime: "2027-06-22T10:10:00+03:00", AppointmentDate: "2027-06-22T00:00:00",
@@ -16,11 +18,12 @@ const oldVisit = {
 const json = (data: unknown) => new Response(JSON.stringify(data), { headers: { "content-type": "application/json" } });
 
 async function setup(options: { enabled?: boolean; alreadyBooked?: boolean; blocked?: boolean; lostResponse?: boolean; lab?: boolean;
-  formatChoices?: readonly number[]; conflict?: "verified" | "different-time" } = {}) {
+  formatChoices?: readonly number[]; conflict?: "verified" | "different-time"; clinicOnly?: boolean;
+  subtypeTitle?: string; extraBlock?: string } = {}) {
   const service = options.lab ? { ServiceId: "000123", ServiceType: 6 } : { ServiceId: "demo", ServiceType: 2 };
   const servicePath = `${service.ServiceType}/${service.ServiceId}/0`;
   const bookedVisit = { ...visit, ...service };
-  const allowedTypes = options.formatChoices ?? (options.lab ? [0] : [0, 1]);
+  const allowedTypes = options.formatChoices ?? (options.lab || options.clinicOnly ? [0] : [0, 1]);
   let rows = options.alreadyBooked ? [bookedVisit] : options.conflict ? [oldVisit] : [];
   const fetch = vi.fn(async (url: string | URL | Request, request?: RequestInit) => {
     const path = new URL(url.toString()).pathname;
@@ -40,11 +43,13 @@ async function setup(options: { enabled?: boolean; alreadyBooked?: boolean; bloc
           details: { organizationCode: 0, name: "Example laboratory", fullAddress: "Example street 1" },
           markers: { restricted: false, requireUserAptSelection: options.formatChoices !== undefined },
           meta: { billing: options.blocked ? { required: true } : null, disclaimer: null, messages: {
-            group: options.lab || options.formatChoices ? null : "<p>אם מדובר בביקור וידאו או טלפוני שמטרתו התייעצות לגבי שומות – אנחנו ממליצים על ביקור במרפאה.</p>",
-            aptType: "CreateAppointment 2022 :: AppointmentWizard :: AppointmentSwicher :: Title :: " + allowedTypes.join("_"),
-            subType: "",
+            group: options.clinicOnly ? referralNotice : options.lab || options.formatChoices ? null :
+              "<p>אם מדובר בביקור וידאו או טלפוני שמטרתו התייעצות לגבי שומות – אנחנו ממליצים על ביקור במרפאה.</p>",
+            aptType: appointmentTitle + allowedTypes.join("_"),
+            subType: options.subtypeTitle === undefined ? "" : appointmentTitle + options.subtypeTitle,
           } },
-          steps: [{ blocks: ["details.block"] }, { blocks: ["datepicker.block"] }, { blocks: ["summary.block"] }],
+          steps: [{ blocks: ["details.block"] }, { blocks: ["datepicker.block"] },
+            { blocks: options.extraBlock ? [options.extraBlock, "summary.block"] : ["summary.block"] }],
         });
       case `/api/appointment/daily/${servicePath}`:
         return json([{ fromTime: choice.fromTime, toTime: choice.toTime }]);
@@ -129,6 +134,14 @@ it.each([{ formatChoices: [0, 1] }, { formatChoices: [0, 2] }, { formatChoices: 
   expect(f.posts()).toHaveLength(0);
 });
 
+it("prepares an in-person doctor visit with the observed subtype title and shows the referral notice", async () => {
+  const f = await setup({ enabled: true, clinicOnly: true, subtypeTitle: "99" });
+  const prepared = await f.client.prepareBooking(choice);
+  expect(prepared.review).toMatchObject({ ...choice, referralRequiredForFirstVisit: true });
+  expect(prepared.body.New).toMatchObject({ Type: 0, StartTime: choice.fromTime, EndTime: choice.toTime });
+  expect(f.posts()).toHaveLength(0);
+});
+
 it("books a laboratory visit once using its own provider type and verifies the result", async () => {
   const f = await setup({ enabled: true, lab: true });
   const p = await f.client.prepareBooking({ ...choice, providerId: "6_000123" });
@@ -144,6 +157,11 @@ it.each([
   [{ blocked: true }, "UNSUPPORTED_APPOINTMENT_FLOW"],
   [{ blocked: true, formatChoices: [0, 2] }, "UNSUPPORTED_APPOINTMENT_FLOW"],
   [{ formatChoices: [1, 2] }, "UNSUPPORTED_APPOINTMENT_FLOW"],
+  [{ clinicOnly: true, subtypeTitle: "98" }, "UNSUPPORTED_APPOINTMENT_FLOW"],
+  [{ formatChoices: [0, 1], subtypeTitle: "99" }, "UNSUPPORTED_APPOINTMENT_FLOW"],
+  [{ formatChoices: [0], subtypeTitle: "99" }, "UNSUPPORTED_APPOINTMENT_FLOW"],
+  [{ clinicOnly: true, subtypeTitle: "99", blocked: true }, "UNSUPPORTED_APPOINTMENT_FLOW"],
+  [{ clinicOnly: true, subtypeTitle: "99", extraBlock: "additional.block" }, "UNSUPPORTED_APPOINTMENT_FLOW"],
 ] as const)("stops before any booking if current account or wizard conditions don't allow it", async (options, code) => {
   const f = await setup({ ...options, enabled: true });
   await expect(f.client.prepareBooking(choice)).rejects.toMatchObject({ code });

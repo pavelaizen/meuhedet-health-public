@@ -51,6 +51,7 @@ async function fixture(options: {
   result?: (typeof old)[];
   targetSlot?: { fromTime: string; toTime: string };
   cancellationNotice?: "dermatology" | "referral" | "unknown";
+  cancellationSubtype?: string;
   laboratory?: boolean;
 } = {}) {
   const service = options.laboratory ? { ServiceId: "000123", ServiceType: 6 } : { ServiceId: "demo", ServiceType: 2 };
@@ -92,7 +93,8 @@ async function fixture(options: {
             : options.cancellationNotice === "unknown" ? "Unsupported cancellation conditions" : "",
         aptType: "CreateAppointment 2022 :: AppointmentWizard :: AppointmentSwicher :: Title :: " +
           (options.cancellationNotice === "dermatology" || options.cancellationNotice === "unknown" ? "0_1" : "0"),
-        subType: "",
+        subType: options.cancellationSubtype === undefined ? "" :
+          "CreateAppointment 2022 :: AppointmentWizard :: AppointmentSwicher :: Title :: " + options.cancellationSubtype,
       } },
       steps: [{ blocks: ["cancel.block"] }],
     });
@@ -301,6 +303,23 @@ it("prepares cancellation with the portal's first-visit referral reminder", asyn
   const f = await fixture({ cancellationEnabled: true, cancellationNotice: "referral" });
   const prepared = await f.client.prepareCancellation(cancelChoice);
   expect(prepared.review).toMatchObject(cancelChoice);
+  expect(f.cancellations()).toHaveLength(0);
+});
+
+it("prepares the observed clinic-only cancellation with subtype title 99 and the referral reminder", async () => {
+  const f = await fixture({ cancellationEnabled: true, cancellationNotice: "referral", cancellationSubtype: "99" });
+  const prepared = await f.client.prepareCancellation(cancelChoice);
+  expect(prepared.review).toMatchObject({ ...cancelChoice, doctor: provider.Name });
+  expect(prepared.body.Deleted).toMatchObject({ PoiId: old.ServiceId, Type: 0 });
+  expect(f.cancellations()).toHaveLength(0);
+});
+
+it.each([
+  { cancellationNotice: "referral", cancellationSubtype: "98" },
+  { cancellationNotice: "dermatology", cancellationSubtype: "99" },
+] as const)("rejects unsupported subtype or format combinations for cancellation (%j)", async options => {
+  const f = await fixture({ ...options, cancellationEnabled: true });
+  await expect(f.client.prepareCancellation(cancelChoice)).rejects.toMatchObject({ code: "UNSUPPORTED_APPOINTMENT_FLOW" });
   expect(f.cancellations()).toHaveLength(0);
 });
 

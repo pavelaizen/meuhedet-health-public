@@ -4,6 +4,7 @@ import { MeuhedetTransport, PORTAL_ORIGIN, readCappedBytes, type TransportOption
 import { replyDocuments } from "./doctor-documents";
 import { object } from "./directory";
 import { visitSummaryRows, type VisitSummaryQuery } from "./visit-summaries";
+import { instituteResultRows, type InstituteResultQuery, type InstituteResultRange } from "./institute-results";
 
 import { readClinical } from "./clinical";
 import { readVerifiedPatient, readPatientIdentity, type AccountMemberId } from "./patient-session";
@@ -154,6 +155,60 @@ export class MeuhedetClient {
     const url = new URL("/umbraco/api/OnlineCommunicationApi/ReferenceFile", PORTAL_ORIGIN);
     url.searchParams.set("guid", guid);
     return this.#downloadClinicalDocument(url, "Visit summary");
+  }
+
+  async #ownInstituteResults(range: InstituteResultRange) {
+    const { fromDate, toDate } = range;
+    localDay(fromDate);
+    localDay(toDate);
+    if (fromDate > toDate) throw new UpstreamError("INVALID_DATE_RANGE");
+    // The document routes carry no patient identifier. Until the portal's delegated
+    // download behavior is verified, refuse family requests instead of using the owner's results.
+    const member = await this.ownMemberId();
+    const binding = this.transport.patient;
+    if (binding && (binding.owner.id !== member.id || binding.owner.idType !== member.idType))
+      throw new UpstreamError("INSTITUTE_RESULTS_OWNER_ONLY");
+    const data = await readClinical(this.transport, new URL("/api/ExaminationsApi/Search", PORTAL_ORIGIN), {
+      method: "POST",
+      redirect: "manual",
+      body: JSON.stringify({ FromDate: fromDate + "T00:00:00.000Z", ToDate: toDate + "T23:59:59.999Z" }),
+    }, "Items", "HiddenItems") as { Items: unknown[]; HiddenItems: unknown[] };
+    await this.#verifyInstituteMember(member);
+    return { member, rows: instituteResultRows([...data.Items, ...data.HiddenItems], member, range) };
+  }
+
+  async #verifyInstituteMember(expected: AccountMemberId) {
+    const current = await this.ownMemberId();
+    if (current.id !== expected.id || current.idType !== expected.idType)
+      throw new UpstreamError("ACCOUNT_CONTEXT_MISMATCH");
+  }
+
+  async instituteResults({ fromDate, toDate, query, limit = 30 }: InstituteResultQuery) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new UpstreamError("INVALID_INSTITUTE_RESULTS_LIMIT");
+    const { rows } = await this.#ownInstituteResults({ fromDate, toDate });
+    const referenceCounts = new Map<string, number>();
+    for (const { reports } of rows) for (const { documentRef } of reports)
+      referenceCounts.set(documentRef, (referenceCounts.get(documentRef) ?? 0) + 1);
+    const term = query?.trim().toLowerCase();
+    const matches = rows.filter(row => !term ||
+      [row.description, row.institute, row.doctor].some(value => value.toLowerCase().includes(term)));
+    return {
+      fromDate, toDate, total: matches.length,
+      results: matches.sort((a, b) => b.date.localeCompare(a.date)).slice(0, limit).map(({ reports, ...row }) => ({
+        ...row,
+        documentRefs: reports.filter(({ documentRef }) => referenceCounts.get(documentRef) === 1).map(({ documentRef }) => documentRef),
+      })),
+    };
+  }
+
+  async instituteReport(documentRef: string, range: InstituteResultRange) {
+    if (!/^[a-f0-9]{64}$/.test(documentRef)) throw new UpstreamError("DOCUMENT_NOT_IN_OWN_INSTITUTE_RESULTS");
+    const { member, rows } = await this.#ownInstituteResults(range);
+    const matches = rows.flatMap(row => row.reports).filter(report => report.documentRef === documentRef);
+    if (matches.length !== 1) throw new UpstreamError("DOCUMENT_NOT_IN_OWN_INSTITUTE_RESULTS");
+    const file = await this.#downloadClinicalDocument(matches[0].url, "Institute report");
+    await this.#verifyInstituteMember(member);
+    return file;
   }
 
   async doctorDocument(documentRef: string) {

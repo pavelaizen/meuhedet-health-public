@@ -43,7 +43,8 @@ const preparedReplacement: PreparedReplacement = {
   review: { ...preparedBooking.review, currentTime: choice.currentTime, oldDoctor: "Original doctor", oldClinic: "Original clinic" },
 };
 
-async function fixture(form: boolean, previewOnly = false, useHttp = false, cancelEnabled = false, bookingEnabled = false, rescheduleCard = false, journalOverride?: BookingJournal) {
+async function fixture(form: boolean, previewOnly = false, useHttp = false, cancelEnabled = false, bookingEnabled = false,
+  appointmentCards = false, journalOverride?: BookingJournal, appMimeTypes?: string[]) {
   let time = Date.parse("2026-12-07T00:00:00Z");
   const states = new Map<string, BookingState>();
   const journal: BookingJournal = journalOverride ?? {
@@ -70,7 +71,7 @@ async function fixture(form: boolean, previewOnly = false, useHttp = false, canc
     exportSession: async () => session,
   };
   const options = {
-    readOnly: true, allowReschedule: !previewOnly, previewReschedule: previewOnly, appointmentCards: rescheduleCard,
+    readOnly: true, allowReschedule: !previewOnly, previewReschedule: previewOnly, appointmentCards,
     allowCancellation: cancelEnabled, cancellations: () => cancellation,
     allowNewAppointments: bookingEnabled, bookings: () => booking,
     rescheduling: () => operations, bookingJournal: journal,
@@ -78,7 +79,10 @@ async function fixture(form: boolean, previewOnly = false, useHttp = false, canc
     now: () => time,
   };
   const client = new Client({ name: "test", version: "1" }, {
-    capabilities: form ? { elicitation: { form: {} } } : {},
+    capabilities: {
+      ...(form ? { elicitation: { form: {} } } : {}),
+      ...(appMimeTypes ? { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: appMimeTypes } } } : {}),
+    },
     versionNegotiation: useHttp ? { mode: { pin: "2026-07-28" } } : undefined,
   });
   const approval = vi.fn(async () => ({ action: "accept" as const, content: { approve: true } }));
@@ -146,6 +150,35 @@ it("requests a same-chat confirmation before creating a booking and verifies onl
     expect(JSON.stringify(f.approval.mock.calls)).toContain("Dermatology");
   } finally { await f.close(); }
 });
+
+it.each([
+  { cards: true, mimeTypes: ["text/html;profile=mcp-app"], mode: "card" },
+  { cards: true, mimeTypes: ["text/plain"], mode: "form" },
+  { cards: false, mimeTypes: ["text/html;profile=mcp-app"], mode: "form" },
+])("uses $mode confirmation for booking and cancellation when cards are $cards and the host supports $mimeTypes",
+  async ({ cards, mimeTypes, mode }) => {
+    const f = await fixture(true, false, true, true, true, cards, undefined, mimeTypes);
+    try {
+      const proposal = await f.call("meuhedet_prepare_appointment", bookingChoice);
+      expect(proposal.structuredContent).toMatchObject({ confirmationMode: mode, appointmentChanged: false });
+      const cancellation = await f.call("meuhedet_prepare_cancellation", cancelChoice);
+      expect(cancellation.structuredContent).toMatchObject({ confirmationMode: mode, appointmentChanged: false });
+      if (mode === "card") {
+        const { proposalId } = proposal._meta?.appointmentCard as { proposalId: string };
+        expect(proposal._meta?.bookingCardToken).toEqual(expect.any(String));
+        expect((await f.call("meuhedet_execute_appointment", { proposalId })).structuredContent)
+          .toMatchObject({ state: "card_confirmation_required" });
+        const { proposalId: cancellationId } = cancellation._meta?.appointmentCard as { proposalId: string };
+        expect(cancellation._meta?.cancellationCardToken).toEqual(expect.any(String));
+        expect((await f.call("meuhedet_execute_cancellation", { proposalId: cancellationId })).structuredContent)
+          .toMatchObject({ state: "card_confirmation_required" });
+      }
+      expect((await f.propose()).confirmationMode).toBe("form");
+      expect(f.booking.submitBooking).not.toHaveBeenCalled();
+      expect(f.cancellation.submitCancellation).not.toHaveBeenCalled();
+      expect(f.approval).not.toHaveBeenCalled();
+    } finally { await f.close(); }
+  });
 
 it("requires a separate HTTP approval for cancellation and never uses a transfer proposal to cancel", async () => {
   const f = await fixture(true, false, true, true);

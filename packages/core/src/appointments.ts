@@ -143,21 +143,26 @@ function clinicWizard(value: unknown, id: string, action: "create" | "booking" |
   const supportsClinicVideoNotice = action === "booking" || action === "cancel";
   const preferClinicForMoles = supportsClinicVideoNotice &&
     groupText === "אם מדובר בביקור וידאו או טלפוני שמטרתו התייעצות לגבי שומות – אנחנו ממליצים על ביקור במרפאה.";
-  const appointmentTypeMessage = "CreateAppointment 2022 :: AppointmentWizard :: AppointmentSwicher :: Title :: ";
+  const formatTitle = "CreateAppointment 2022 :: AppointmentWizard :: AppointmentSwicher :: Title :: ";
   // Booking explicitly selects and reviews a clinic slot when the portal offers several formats.
   const allowedTypes = Array.isArray(session.allowedTypes) ? session.allowedTypes : [];
   const formatOptions = [...allowedTypes].sort().join("_");
   const clinicSelection = action === "booking" && serviceType === 2 &&
     allowedTypes.every(type => type === 0 || type === 1 || type === 2) &&
     ["0_1", "0_2", "0_1_2"].includes(formatOptions) &&
-    messages.aptType === appointmentTypeMessage + formatOptions;
+    messages.aptType === formatTitle + formatOptions;
+  // Clinic-only booking and cancellation forms can include title 99 without a subtype selection step.
+  const clinicOnlyDoctorForm = (action === "booking" || action === "cancel") && serviceType === 2 &&
+    allowedTypes.length === 1 && allowedTypes[0] === 0 &&
+    markers.requireUserAptSelection === false && messages.aptType === formatTitle + "0";
   const supportedMessages = Object.entries(messages).every(([key, message]) => {
     if (key !== "group" && key !== "aptType" && key !== "subType") return false;
     if (message === null || message === "") return true;
     if (key === "group") return referralRequiredForFirstVisit || preferClinicForMoles;
-    if (key !== "aptType" || action === "create") return false;
-    return message === appointmentTypeMessage + "0" || clinicSelection || supportsClinicVideoNotice &&
-      message === appointmentTypeMessage + "0_1" && Array.isArray(session.allowedTypes) && session.allowedTypes.includes(1);
+    if (key === "subType") return clinicOnlyDoctorForm && message === formatTitle + "99";
+    if (action === "create") return false;
+    return message === formatTitle + "0" || clinicSelection || supportsClinicVideoNotice &&
+      message === formatTitle + "0_1" && Array.isArray(session.allowedTypes) && session.allowedTypes.includes(1);
   });
   if (session.id !== id || session.type !== serviceType || session.appointmentType !== 0 ||
       !Array.isArray(session.allowedTypes) || !session.allowedTypes.includes(0) || details.organizationCode !== 0 ||
